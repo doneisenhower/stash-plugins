@@ -1,0 +1,47 @@
+name: haven
+description: Send scenes to the Haven VLM tagging service, which writes markers and tags back. No ML runs in Stash.
+version: 0.1.0
+exec:
+  - python3
+  - "{pluginDir}/haven.py"
+interface: raw
+
+settings:
+  serviceUrl:
+    displayName: Haven service URL
+    description: "Where Stash reaches the Haven service, e.g. http://haven:8080"
+    type: STRING
+  apiToken:
+    displayName: API token
+    description: The token the service expects (its HAVEN_API_TOKEN)
+    type: STRING
+  queueNewScenes:
+    displayName: Queue new scenes automatically
+    description: Send every newly scanned scene to Haven
+    type: BOOLEAN
+
+tasks:
+  - name: Send scenes tagged Haven_Queue
+    description: Tag scenes with Haven_Queue (bulk edit works), then run this to send them; they're marked Haven_Queued
+    defaultArgs:
+      mode: queue
+  - name: Send all scenes not yet done
+    description: Backfill; sends every scene without Haven_Done or Haven_Queued
+    defaultArgs:
+      mode: backfill
+  - name: Re-run outdated scenes
+    description: Queue scenes tagged with an older model, prompt or fusion version
+    defaultArgs:
+      mode: outdated
+  - name: Show service status
+    description: Log the service's queue, decoder and answer counts
+    defaultArgs:
+      mode: status
+
+hooks:
+  - name: Queue new scenes in Haven
+    description: Sends newly scanned scenes to Haven when 'Queue new scenes automatically' is on
+    triggeredBy:
+      - Scene.Create.Post
+    defaultArgs:
+      mode: hook
