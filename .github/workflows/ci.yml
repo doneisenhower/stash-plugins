@@ -23,10 +23,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Install ffmpeg (media_health tests decode real video)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-      - name: Run each plugin's unit tests
+      - name: Run each plugin's and exporter's unit tests
         run: |
           shopt -s nullglob
-          for d in plugins/*/tests; do
+          for d in plugins/*/tests exporters/*/tests; do
             echo "::group::$d"
             uv run --no-project --python ${{ matrix.python-version }} python -m unittest discover -v -s "$d" -t "$d"
             echo "::endgroup::"
@@ -45,7 +45,7 @@ jobs:
       - name: Type-check
         run: |
           shopt -s nullglob globstar
-          mypy --strict scripts/*.py plugins/**/*.py
+          mypy --strict scripts/*.py plugins/**/*.py exporters/**/*.py
 
   build:
     name: build plugin source
