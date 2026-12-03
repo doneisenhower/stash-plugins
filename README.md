@@ -5,7 +5,7 @@ Plugins for [Stash](https://github.com/stashapp/stash), published as a plugin so
 | Plugin | What it does |
 |---|---|
 | [stash-qbt](plugins/stash_qbt/) | Tags scenes with tracker, category and tags from qBittorrent, and adds the torrent's comment URL |
-| [media-health](plugins/media_health/) | Finds corrupt video files, tags them for review, and deletes them along with their qBittorrent data |
+| [media-health](plugins/media_health/) | Finds corrupt video files and tags them for review. Repairs them with a qBittorrent recheck, or deletes them along with their torrent data |
 
 ## Install
 
@@ -19,6 +19,14 @@ Plugins for [Stash](https://github.com/stashapp/stash), published as a plugin so
 Updates appear in **Settings → Plugins → Installed Plugins**, with **Check for updates**.
 
 The same URL without `index.yml` (https://doneisenhower.github.io/stash-plugins/) is a page listing the plugins.
+
+## Prometheus exporter
+
+[stash-exporter](exporters/stash_exporter/) isn't a plugin. It's a small companion container that serves `/metrics` for Prometheus: library stats, corrupt and tracker tag counts, Stash's job queue, task durations and API latency. It comes with a Grafana dashboard.
+
+```
+docker pull ghcr.io/doneisenhower/stash-exporter:latest
+```
 
 ## Adding a plugin
 
