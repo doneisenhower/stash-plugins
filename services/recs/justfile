@@ -1,0 +1,79 @@
+# Local development for recs. Run `just` to list recipes. See DESIGN.md section 10.
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+export DATABASE_URL := env("DATABASE_URL", "postgres://recs:recs@127.0.0.1:55432/recs")
+export STASH_URL := env("STASH_URL", "http://127.0.0.1:9999")
+export RECS_DEBUG := env("RECS_DEBUG", "true")
+export EXCLUDED_TAGS := env("EXCLUDED_TAGS", "queued,qbt:*,Corrupt")
+export RECS_LISTEN := env("RECS_LISTEN", "127.0.0.1:8000")
+export RUST_LOG := env("RUST_LOG", "info,recs=debug,tower_http=debug")
+
+recs := "cargo run -q -p recs --"
+
+default:
+    @just --list
+
+# Start Postgres and Stash, load the fixture, then run the service (rebuilds on save with cargo-watch)
+dev: up fixture
+    if cargo watch --version >/dev/null 2>&1; then cargo watch -x 'run -q -p recs -- serve'; else {{recs}} serve; fi
+
+# Start Postgres and the local Stash
+up: clips
+    docker compose up -d --wait
+
+# Stop the containers, keeping their data
+down:
+    docker compose down
+
+# Remove the containers, their volumes and the generated clips
+nuke:
+    docker compose down -v
+    rm -rf dev/.data
+
+# Generate test clips for the local Stash
+clips:
+    dev/make-clips.sh dev/.data/clips
+
+# Scan, tag and add activity to the local Stash (a dev script: recs itself never writes to Stash)
+fixture:
+    dev/stash_fixture.py --url $STASH_URL setup
+
+# Run against a real Stash (read-only), mirrored into its own local database `recs_real`
+dev-real url:
+    docker compose up -d --wait postgres
+    docker compose exec -T postgres psql -U recs -d recs -tAc "SELECT 1 FROM pg_database WHERE datname = 'recs_real'" | grep -q 1 \
+      || docker compose exec -T postgres createdb -U recs recs_real
+    DATABASE_URL=postgres://recs:recs@127.0.0.1:55432/recs_real STASH_URL={{url}} STASH_PUBLIC_URL={{url}} {{recs}} serve
+
+# Fill the local database with a synthetic library, then serve it without Stash
+seed scenes="40000":
+    docker compose up -d --wait postgres
+    {{recs}} dev seed --scenes {{scenes}} --seed 1 --force
+    {{recs}} serve --no-sync
+
+# Drop and re-create the local recs database
+reset:
+    {{recs}} dev reset
+
+# Run one sync job: full, metadata or activity (add --dry-run to preview)
+sync kind="full" *flags:
+    {{recs}} sync {{kind}} {{flags}}
+
+# Record a play on the local Stash, as its player would (add --o for an o-count)
+play id *flags:
+    dev/stash_fixture.py --url $STASH_URL play {{id}} {{flags}}
+
+# Show sync state from the running service
+status:
+    @curl -fsS http://$RECS_LISTEN/debug/sync | python3 -m json.tool
+
+# Format check, lints and tests, as CI runs them
+check:
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test -- --include-ignored
+
+# Run all tests, including the database tests (needs `just up` or `docker compose up -d postgres`)
+test-db:
+    cargo test -- --include-ignored

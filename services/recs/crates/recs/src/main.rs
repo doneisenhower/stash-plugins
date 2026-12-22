@@ -1,0 +1,226 @@
+//! recs: a personal recommendation service for Stash. See DESIGN.md.
+
+mod api;
+mod config;
+mod db;
+mod debug;
+mod dev;
+mod features;
+mod inspect;
+mod ranker;
+mod stash;
+mod sync;
+
+use anyhow::Context as _;
+use clap::{Parser, Subcommand};
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+use crate::config::{Config, LogFormat};
+use crate::stash::Stash;
+
+#[derive(Parser)]
+#[command(version, about = "Personal recommendation service for Stash")]
+struct Cli {
+    #[command(flatten)]
+    cfg: Config,
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run the HTTP API and the sync scheduler.
+    Serve {
+        /// Do not sync from Stash (for seeded synthetic data). STASH_URL becomes optional.
+        #[arg(long)]
+        no_sync: bool,
+    },
+    /// Run one sync job now and print its stats as JSON.
+    Sync {
+        #[arg(value_enum)]
+        kind: sync::Kind,
+        /// Do everything, then roll back. Shows what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Allow a full sync to delete more than 20% of the mirror.
+        #[arg(long)]
+        allow_mass_delete: bool,
+    },
+    /// Explain a ranking: every score term, per item.
+    #[command(subcommand)]
+    Explain(ExplainCmd),
+    /// Show a scene's vector, engagement and nearest neighbours.
+    Scene {
+        id: i32,
+        /// Neighbours to show.
+        #[arg(short, long, default_value_t = 10)]
+        k: usize,
+        #[arg(long)]
+        json: bool,
+        /// Parameter override, key=value (repeatable).
+        #[arg(long = "set")]
+        set: Vec<String>,
+    },
+    /// Local development tools. Never run these against production.
+    #[command(subcommand)]
+    Dev(DevCmd),
+}
+
+#[derive(Subcommand)]
+enum ExplainCmd {
+    /// Related scenes for a seed scene, as the "Up next" tab would show them.
+    Related {
+        id: i32,
+        #[arg(short, long, default_value_t = 20)]
+        n: usize,
+        #[arg(long)]
+        json: bool,
+        /// Parameter override, key=value (repeatable), e.g. --set mmr_lambda=0.5.
+        #[arg(long = "set")]
+        set: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum DevCmd {
+    /// Fill the mirror with a synthetic library (no Stash needed).
+    Seed {
+        #[arg(long, default_value_t = 40_000)]
+        scenes: usize,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Replace an existing mirror.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Drop and re-create the recs database schema.
+    Reset,
+}
+
+fn init_logging(format: LogFormat) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr);
+    match format {
+        LogFormat::Json => builder.json().init(),
+        LogFormat::Pretty => builder.init(),
+    }
+}
+
+fn stash(cfg: &Config) -> anyhow::Result<Stash> {
+    Stash::new(cfg.stash_url()?, cfg.stash_api_key.clone())
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    let cfg = cli.cfg;
+    init_logging(cfg.log_format);
+
+    match cli.cmd {
+        Cmd::Serve { no_sync } => {
+            let pool = db::connect(cfg.database_url()?).await?;
+            let stash = if no_sync && cfg.stash_url.is_none() {
+                None
+            } else {
+                Some(stash(&cfg)?)
+            };
+            if let (false, Some(st)) = (no_sync, &stash) {
+                tokio::spawn(sync::scheduler(pool.clone(), st.clone(), cfg.clone()));
+            }
+            let store = std::sync::Arc::new(features::Store::new(
+                ranker::Params::default(),
+                cfg.excluded_tags.clone(),
+            ));
+            if let Err(e) = store.refresh(&pool).await {
+                tracing::warn!(error = %e, "initial snapshot build failed; will retry");
+            }
+            tokio::spawn(
+                store
+                    .clone()
+                    .watch(pool.clone(), std::time::Duration::from_secs(15)),
+            );
+            let listener = tokio::net::TcpListener::bind(cfg.listen)
+                .await
+                .with_context(|| format!("binding {}", cfg.listen))?;
+            info!(listen = %cfg.listen, debug = cfg.debug, sync = !no_sync, "serving");
+            let app = api::router(api::AppState {
+                pool,
+                stash,
+                cfg,
+                store,
+            });
+            axum::serve(listener, app)
+                .with_graceful_shutdown(shutdown())
+                .await?;
+        }
+        Cmd::Sync {
+            kind,
+            dry_run,
+            allow_mass_delete,
+        } => {
+            let pool = db::connect(cfg.database_url()?).await?;
+            let opts = sync::Options {
+                dry_run,
+                allow_mass_delete,
+            };
+            let stats = sync::run(&pool, &stash(&cfg)?, &cfg, kind, opts).await?;
+            println!("{}", serde_json::to_string_pretty(&stats)?);
+        }
+        Cmd::Explain(ExplainCmd::Related { id, n, json, set }) => {
+            let pool = db::connect(cfg.database_url()?).await?;
+            let params = ranker::Params::default().with_overrides(&set)?;
+            let snap = features::Snapshot::load(&pool, &params, &cfg.excluded_tags).await?;
+            let report = inspect::related(&snap, &params, id, n)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", inspect::print_related(&report));
+            }
+        }
+        Cmd::Scene { id, k, json, set } => {
+            let pool = db::connect(cfg.database_url()?).await?;
+            let params = ranker::Params::default().with_overrides(&set)?;
+            let snap = features::Snapshot::load(&pool, &params, &cfg.excluded_tags).await?;
+            let report = inspect::scene(&snap, id, k)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", inspect::print_scene(&report));
+            }
+        }
+        Cmd::Dev(cmd) => match cmd {
+            DevCmd::Seed {
+                scenes,
+                seed,
+                force,
+            } => {
+                let pool = db::connect(cfg.database_url()?).await?;
+                let stats = dev::seed(&pool, scenes, seed, force).await?;
+                println!("{}", serde_json::to_string_pretty(&stats)?);
+            }
+            DevCmd::Reset => {
+                db::reset(cfg.database_url()?).await?;
+                info!("database reset");
+            }
+        },
+    }
+    Ok(())
+}
+
+async fn shutdown() {
+    let ctrl_c = tokio::signal::ctrl_c();
+    #[cfg(unix)]
+    {
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("installing SIGTERM handler");
+        tokio::select! {
+            _ = ctrl_c => {}
+            _ = term.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = ctrl_c.await;
+}

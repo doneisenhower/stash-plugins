@@ -1,0 +1,12 @@
+[workspace]
+resolver = "3"
+members = ["crates/recs"]
+
+[workspace.package]
+edition = "2024"
+publish = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
