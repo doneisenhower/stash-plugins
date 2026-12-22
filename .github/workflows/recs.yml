@@ -50,15 +50,32 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked -- --include-ignored
 
+  # Builds alongside the tests rather than after them. Nothing is pushed here.
   image:
-    name: image${{ github.event_name != 'pull_request' && ' (build and push)' || ' (build)' }}
-    needs: check
+    name: image (build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: services/recs
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  # On main, push only once the tests and the build have both passed. Every layer comes
+  # from the build above's cache, so this takes seconds.
+  push:
+    name: image (push)
+    if: github.event_name != 'pull_request'
+    needs: [check, image]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
       - name: Log in to GHCR
-        if: github.event_name != 'pull_request'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -71,13 +88,11 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=short
-            type=ref,event=pr
       - uses: docker/build-push-action@v6
         with:
           context: services/recs
           platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
