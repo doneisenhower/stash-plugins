@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Loads mobile_fullscreen.js as if on Android and checks that videojs-mobile-ui's
+     direct orientation calls are neutralised. Run by test_mobile_fullscreen.py. -->
+<html><head><meta charset="utf-8"><title>mobile-fullscreen wiring</title>
+<script>
+  Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Linux; Android 14; Pixel 6a) Chrome/131 Mobile" });
+</script>
+<script src="../mobile_fullscreen.js"></script>
+</head>
+<body><pre id="out">running</pre>
+<script>
+"use strict";
+(async () => {
+  const lines = [];
+  const check = (ok, name) => lines.push(`${ok ? "PASS" : "FAIL"} ${name}`);
+  const so = screen.orientation;
+  // What videojs-mobile-ui does:
+  so.onchange = () => {};
+  check(so.onchange === null, "assigning screen.orientation.onchange is ignored");
+  let err = null;
+  try { await so.lock("landscape"); } catch (e) { err = e; }
+  check(err && err.name === "AbortError", "a direct screen.orientation.lock() is refused");
+  let threw = false;
+  try { so.unlock(); } catch (e) { threw = true; }
+  check(!threw, "a direct screen.orientation.unlock() is a harmless no-op");
+  check(typeof window.mobileFullscreen.createController === "function", "controller is exposed");
+  const failed = lines.filter((l) => l.startsWith("FAIL")).length;
+  lines.push(failed ? `${failed} FAILED` : "ALL PASSED");
+  document.getElementById("out").textContent = lines.join("\n");
+})();
+</script>
+</body></html>
