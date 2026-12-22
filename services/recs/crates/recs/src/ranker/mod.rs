@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use crate::features::{FeatureKind, Snapshot};
+use crate::features::{FeatureKind, SceneInfo, Snapshot};
 
 pub type SceneId = i32;
 
@@ -61,6 +61,54 @@ pub struct Activity {
     pub unclicked_views: HashMap<SceneId, u32>,
     /// Scenes that have ever been on screen.
     pub seen: HashSet<SceneId>,
+    /// Studios, performers and tags marked "less of this".
+    pub less_of: LessOfSet,
+}
+
+/// Studios, performers and tags to push down, by name.
+#[derive(Debug, Clone, Default)]
+pub struct LessOfSet(HashMap<FeatureKind, HashSet<String>>);
+
+impl LessOfSet {
+    pub fn is_empty(&self) -> bool {
+        self.0.values().all(|v| v.is_empty())
+    }
+
+    pub fn has(&self, k: FeatureKind, name: &str) -> bool {
+        self.0.get(&k).is_some_and(|v| v.contains(name))
+    }
+
+    /// The names on this scene that were marked, studio first.
+    pub fn matched<'s>(&self, s: &'s SceneInfo) -> Vec<&'s str> {
+        if self.is_empty() {
+            return vec![];
+        }
+        let studio = s
+            .studio
+            .as_deref()
+            .filter(|n| self.has(FeatureKind::Studio, n));
+        let performers = s
+            .performers
+            .iter()
+            .map(String::as_str)
+            .filter(|n| self.has(FeatureKind::Performer, n));
+        let tags = s
+            .tags
+            .iter()
+            .map(String::as_str)
+            .filter(|n| self.has(FeatureKind::Tag, n));
+        studio.into_iter().chain(performers).chain(tags).collect()
+    }
+}
+
+impl FromIterator<(FeatureKind, String)> for LessOfSet {
+    fn from_iter<I: IntoIterator<Item = (FeatureKind, String)>>(it: I) -> Self {
+        let mut m: HashMap<FeatureKind, HashSet<String>> = HashMap::new();
+        for (k, n) in it {
+            m.entry(k).or_default().insert(n);
+        }
+        Self(m)
+    }
 }
 
 /// Everything a ranker may read. Ranking never reads the clock or a global RNG.
@@ -77,8 +125,14 @@ pub struct Context<'a> {
 
 impl Context<'_> {
     /// Whether a scene can be offered at all: it has a file, and isn't VR when VR is hidden.
-    pub fn shows(&self, s: &crate::features::SceneInfo) -> bool {
+    pub fn shows(&self, s: &SceneInfo) -> bool {
         s.has_file() && !(self.hide_vr && s.vr)
+    }
+
+    /// The "less of" penalty for a scene: per marked studio, performer or tag, up to two.
+    pub fn less_of_penalty(&self, s: &SceneInfo) -> f32 {
+        let hits = self.activity.less_of.matched(s).len().min(2);
+        hits as f32 * self.params.less_of_penalty
     }
 }
 
@@ -120,6 +174,14 @@ pub struct Params {
     pub related_profile_weight: f32,
     /// Subtracted from already-played scenes in Related.
     pub related_played_penalty: f32,
+    /// Weight of "often watched together" in Related.
+    pub related_cowatch_weight: f32,
+
+    // Co-watching, from Stash's play history. Changing these needs a snapshot rebuild.
+    /// Plays further apart than this start a new viewing session.
+    pub cowatch_session_gap_mins: i64,
+    /// Plays at most this many steps apart in a session count as watched together.
+    pub cowatch_window: usize,
 
     // Engagement weight per scene (DESIGN.md section 7).
     pub eng_completion: f32,
@@ -154,6 +216,19 @@ pub struct Params {
     pub continue_max_share: f32,
     /// Watch again only offers scenes last played longer ago than this.
     pub again_min_days: i64,
+    /// New this week: added within this many days.
+    pub new_days: i64,
+    /// Quick ones: at most this long.
+    pub short_max_secs: f32,
+    /// Rated highly, never finished: this rating or better, under this completion.
+    pub rated_min: i16,
+    pub rated_max_completion: f32,
+    /// Shelves with fewer scenes than this are left out.
+    pub shelf_min_items: usize,
+
+    // Feedback.
+    /// Subtracted per studio, performer or tag marked "less of this" (up to two).
+    pub less_of_penalty: f32,
 
     // Selection.
     /// Candidates kept for MMR.
@@ -173,6 +248,9 @@ impl Default for Params {
             related_seed_weight: 0.8,
             related_profile_weight: 0.2,
             related_played_penalty: 0.05,
+            related_cowatch_weight: 0.3,
+            cowatch_session_gap_mins: 180,
+            cowatch_window: 3,
             eng_completion: 0.6,
             eng_per_o: 0.5,
             eng_o_cap: 3,
@@ -194,6 +272,12 @@ impl Default for Params {
             continue_min_share: 0.05,
             continue_max_share: 0.9,
             again_min_days: 30,
+            new_days: 7,
+            short_max_secs: 900.0,
+            rated_min: 80,
+            rated_max_completion: 0.85,
+            shelf_min_items: 3,
+            less_of_penalty: 0.5,
             mmr_pool: 500,
             mmr_lambda: 0.75,
         }

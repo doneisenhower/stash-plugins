@@ -205,6 +205,7 @@ pub async fn run_locked(
             );
             if !opts.dry_run {
                 record(pool, kind, started_at, Some(&stats), None).await?;
+                crate::metrics::METRICS.sync(kind.as_str(), true, t0.elapsed());
             }
             Ok(stats)
         }
@@ -212,6 +213,7 @@ pub async fn run_locked(
             warn!(error = %e, "sync failed");
             if !opts.dry_run {
                 let _ = record(pool, kind, started_at, None, Some(&e.to_string())).await;
+                crate::metrics::METRICS.sync(kind.as_str(), false, t0.elapsed());
             }
             Err(e)
         }

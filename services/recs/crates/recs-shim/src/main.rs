@@ -72,6 +72,12 @@ fn route(args: &Map<String, Value>) -> Result<Call, String> {
                 body: None,
             }
         }
+        "less_of" => Call {
+            op: "less_of",
+            method: Method::Get,
+            path: "/v1/less-of".into(),
+            body: None,
+        },
         "health" => Call {
             op: "health",
             method: Method::Get,
@@ -223,6 +229,8 @@ mod tests {
             let c = route(&args(json!({"op": op}))).unwrap();
             assert_eq!((c.method, c.path.as_str()), (Method::Post, path));
         }
+        let c = route(&args(json!({"op": "less_of"}))).unwrap();
+        assert_eq!((c.method, c.path.as_str()), (Method::Get, "/v1/less-of"));
         assert_eq!(
             route(&args(json!({"op": "events", "events": []})))
                 .unwrap()

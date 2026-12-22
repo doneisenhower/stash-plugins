@@ -2,10 +2,10 @@
 
 Personal recommendations inside Stash:
 
-- **For You**, in Stash's navbar: shelves (Continue watching, Because you watched…, Watch again) above a feed of unplayed scenes picked from what you've enjoyed. About 15% of the feed is deliberately "something different". If you installed Stash as an app, it opens here.
+- **For You**, in Stash's navbar: shelves (Continue watching, Because you watched…, New this week, More with your favourite performer, Rated highly but never finished, Quick ones, Watch again; each only when it has enough to show) above a feed of unplayed scenes picked from what you've enjoyed. About 15% of the feed is deliberately "something different". If you installed Stash as an app, it opens here.
 - **Up next**, a tab on every scene page, with scenes like the one you're watching. It works with Stash's own queue: **＋** adds a scene after what's playing, **Queue all** adds them all, and scenes already queued are hidden. Tapping a card or **Play all** starts a new queue from there.
 
-Every card says why it's there ("Like …", "With …", "Tagged …"), and **✕** removes it, with an undo.
+Every card says why it's there ("Like …", "With …", "Tagged …", "Often watched together"), and **✕** removes it, with an undo. The undo bar also offers **less of** the scene's studio, performers or most specific tags: pick any, and scenes with them sink everywhere. For You lists what you've marked ("Showing less of …"), where a tap takes it back.
 
 **VR scenes** are left out on phones and computers, and shown in a VR headset's browser (Quest, Pico, Wolvic…) or on a computer with a headset connected. Up next from a VR scene still shows VR. A scene counts as VR if it has a VR tag ("VR", "VR 180", "Virtual Reality"…), its file is named the DeoVR/HereSphere way (`_180_sbs`, `_3dh`, `_mkx200`…), or its picture is 2:1 or square at 4K and up. To see VR everywhere, turn on **Settings → Plugins → Recs → Show VR scenes everywhere**.
 

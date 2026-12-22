@@ -15,6 +15,18 @@ just seed         # 40,000 synthetic scenes, served without Stash
 just check        # fmt, clippy, tests
 ```
 
+## How good is it?
+
+`recs eval` replays the last 30 days: it rolls the library back to then, ranks as of then, and checks whether what you actually watched afterwards came near the top, against naive baselines. It also shows how often what recs put on screen was tapped and finished. `--set key=value` runs it again with a parameter changed, side by side; `--days` and `-k` change the window and the "top of the list".
+
+```
+DATABASE_URL=… recs eval --set related_cowatch_weight=0
+```
+
+## Metrics
+
+`GET /metrics` serves Prometheus metrics: sync health, ranking time, and the tap and finish rates of recommendations (counts only, nothing from the library). Import [`grafana-dashboard.json`](grafana-dashboard.json) into Grafana and pick your Prometheus data source. The metrics are listed in [DESIGN.md](DESIGN.md#metrics).
+
 `just dev-real http://127.0.0.1:9998` syncs from a real Stash (read-only, e.g. through `kubectl port-forward`) into the local database.
 
 ## Production

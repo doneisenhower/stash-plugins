@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
-use crate::features::Snapshot;
+use crate::features::{FeatureKind, Snapshot};
 use crate::ranker::{self, Activity, Context, Params, RankError, Ranked, Ranker};
 use crate::stash::Stash;
 
@@ -33,6 +33,8 @@ pub struct Item {
     pub height: Option<i32>,
     pub studio: Option<String>,
     pub performers: Vec<String>,
+    /// The most specific tags, offered as "less of" choices.
+    pub tags: Vec<String>,
     pub resume_time: f32,
     pub reasons: Vec<String>,
     pub is_explore: bool,
@@ -100,7 +102,9 @@ pub async fn create_related(
         explain: opts.explain,
         hide_vr: opts.hide_vr,
     };
+    let started = std::time::Instant::now();
     let ranked = ranker.related(&ctx, seed_scene, limit)?;
+    crate::metrics::METRICS.ranked("related", started.elapsed(), ranked.len());
     let id = store(
         pool,
         "related",
@@ -140,7 +144,13 @@ pub async fn load_activity(
         sqlx::query_scalar("SELECT DISTINCT scene_id FROM queue_item WHERE seen_at IS NOT NULL")
             .fetch_all(pool)
             .await?;
+    let less_of = load_less_of(pool)
+        .await?
+        .into_iter()
+        .map(|l| (l.kind, l.name))
+        .collect();
     Ok(Activity {
+        less_of,
         disliked: disliked.into_iter().collect(),
         unclicked_views: views
             .into_iter()
@@ -148,6 +158,24 @@ pub async fn load_activity(
             .collect::<HashMap<_, _>>(),
         seen: seen.into_iter().collect(),
     })
+}
+
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct LessOf {
+    #[sqlx(try_from = "String")]
+    pub kind: FeatureKind,
+    pub name: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created_at: OffsetDateTime,
+}
+
+/// Everything marked "less of", newest first.
+pub async fn load_less_of(pool: &PgPool) -> anyhow::Result<Vec<LessOf>> {
+    Ok(
+        sqlx::query_as("SELECT kind, name, created_at FROM less_of ORDER BY created_at DESC")
+            .fetch_all(pool)
+            .await?,
+    )
 }
 
 #[derive(Debug, Serialize)]
@@ -184,6 +212,11 @@ pub async fn create_home(
     let shelves = ranker.shelves(&ctx, shelf_len);
     let feed = ranker.home(&ctx, feed_len);
     let rank_ms = started.elapsed().as_millis() as u64;
+    crate::metrics::METRICS.ranked(
+        "home",
+        started.elapsed(),
+        feed.len() + shelves.iter().map(|s| s.items.len()).sum::<usize>(),
+    );
 
     let mut pages = Vec::with_capacity(shelves.len());
     for shelf in shelves {
@@ -329,7 +362,7 @@ pub async fn read_page(
     let items = rows
         .into_iter()
         .filter_map(|r| {
-            let (_, s) = snap.scene(r.scene_id)?;
+            let (row, s) = snap.scene(r.scene_id)?;
             Some(Item {
                 position: r.position,
                 scene_id: r.scene_id,
@@ -338,6 +371,7 @@ pub async fn read_page(
                 height: s.height,
                 studio: s.studio.clone(),
                 performers: s.performers.clone(),
+                tags: snap.top_tags(row, 3),
                 resume_time: s.resume_time,
                 reasons: serde_json::from_value(r.reasons).unwrap_or_default(),
                 is_explore: r.is_explore,
@@ -525,10 +559,44 @@ pub fn link(ids: &[i32], dropped: usize) -> PlayLink {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Event {
-    Seen { queue_id: Uuid, position: i32 },
-    Clicked { queue_id: Uuid, position: i32 },
-    Disliked { scene_id: i32 },
-    Undisliked { scene_id: i32 },
+    Seen {
+        queue_id: Uuid,
+        position: i32,
+    },
+    Clicked {
+        queue_id: Uuid,
+        position: i32,
+    },
+    Disliked {
+        scene_id: i32,
+    },
+    Undisliked {
+        scene_id: i32,
+    },
+    /// Push a studio, performer or tag down everywhere.
+    #[serde(rename = "less_of")]
+    LessOf {
+        kind: FeatureKind,
+        name: String,
+    },
+    #[serde(rename = "undo_less_of")]
+    UndoLessOf {
+        kind: FeatureKind,
+        name: String,
+    },
+}
+
+impl Event {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Event::Seen { .. } => "seen",
+            Event::Clicked { .. } => "clicked",
+            Event::Disliked { .. } => "disliked",
+            Event::Undisliked { .. } => "undisliked",
+            Event::LessOf { .. } => "less_of",
+            Event::UndoLessOf { .. } => "undo_less_of",
+        }
+    }
 }
 
 /// Applies a batch of events. Idempotent: the first `seen_at` and `clicked_at` win.
@@ -564,6 +632,22 @@ pub async fn record_events(pool: &PgPool, events: &[Event]) -> anyhow::Result<us
             Event::Undisliked { scene_id } => {
                 sqlx::query("DELETE FROM feedback WHERE scene_id = $1 AND value = -1")
                     .bind(scene_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+            Event::LessOf { kind, name } => {
+                sqlx::query(
+                    "INSERT INTO less_of (kind, name) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+                )
+                .bind(kind.as_str())
+                .bind(name.chars().take(500).collect::<String>())
+                .execute(&mut *tx)
+                .await?;
+            }
+            Event::UndoLessOf { kind, name } => {
+                sqlx::query("DELETE FROM less_of WHERE kind = $1 AND name = $2")
+                    .bind(kind.as_str())
+                    .bind(name)
                     .execute(&mut *tx)
                     .await?;
             }
@@ -759,7 +843,8 @@ mod db_tests {
             .iter()
             .filter_map(|s| s.surface.as_deref())
             .collect();
-        assert_eq!(surfaces, vec!["continue", "because"]);
+        // The fixture's scenes are all 10 minutes: "Quick ones" too.
+        assert_eq!(surfaces, vec!["continue", "because", "short"]);
         assert_eq!(home.shelves[0].items[0].scene_id, 2);
         assert_eq!(home.feed.surface.as_deref(), Some("home"));
         assert_eq!(home.feed.items.len(), 3);
@@ -922,6 +1007,42 @@ mod db_tests {
             enqueue(&pool, &snap, None, Uuid::new_v4(), &[0], &[1]).await,
             Err(QueueError::NotFound(_))
         ));
+    }
+
+    #[ignore = "needs Postgres: just test-db"]
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn less_of_is_recorded_listed_and_undone(pool: PgPool) {
+        let ev: Vec<Event> = serde_json::from_value(serde_json::json!([
+            {"type": "less_of", "kind": "studio", "name": "Studio A"},
+            {"type": "less_of", "kind": "tag", "name": "tag b"},
+            {"type": "less_of", "kind": "tag", "name": "tag b"}
+        ]))
+        .unwrap();
+        record_events(&pool, &ev).await.unwrap();
+        let listed = load_less_of(&pool).await.unwrap();
+        assert_eq!(listed.len(), 2, "repeats are ignored");
+
+        let p = Params::default();
+        let a = load_activity(&pool, &p, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        let mut scene = crate::features::tests::info(1);
+        scene.studio = Some("Studio A".into());
+        scene.tags = vec!["tag b".into(), "tag c".into()];
+        assert_eq!(a.less_of.matched(&scene), ["Studio A", "tag b"]);
+
+        let undo = Event::UndoLessOf {
+            kind: FeatureKind::Tag,
+            name: "tag b".into(),
+        };
+        record_events(&pool, &[undo]).await.unwrap();
+        let a = load_activity(&pool, &p, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        assert_eq!(a.less_of.matched(&scene), ["Studio A"]);
+
+        let bad = serde_json::json!({"type": "less_of", "kind": "colour", "name": "x"});
+        assert!(serde_json::from_value::<Event>(bad).is_err());
     }
 
     #[ignore = "needs Postgres: just test-db"]

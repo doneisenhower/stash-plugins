@@ -2,11 +2,14 @@
 
 mod api;
 mod config;
+mod cowatch;
 mod db;
 mod debug;
 mod dev;
+mod eval;
 mod features;
 mod inspect;
+mod metrics;
 mod queues;
 mod ranker;
 mod stash;
@@ -61,6 +64,23 @@ enum Cmd {
         #[arg(long)]
         json: bool,
         /// Parameter override, key=value (repeatable).
+        #[arg(long = "set")]
+        set: Vec<String>,
+    },
+    /// Replay the recent past to measure how good the recommendations are.
+    Eval {
+        /// How many days back the cutoff is.
+        #[arg(long, default_value_t = 30)]
+        days: i64,
+        /// "Top of the list": scenes that fit on a screen or two.
+        #[arg(short, long, default_value_t = 10)]
+        k: usize,
+        /// How long each replayed list is.
+        #[arg(long, default_value_t = 200)]
+        list: usize,
+        #[arg(long)]
+        json: bool,
+        /// Parameter override, key=value (repeatable). Shown next to the defaults.
         #[arg(long = "set")]
         set: Vec<String>,
     },
@@ -163,6 +183,7 @@ async fn main() -> anyhow::Result<()> {
                     .clone()
                     .watch(pool.clone(), std::time::Duration::from_secs(15)),
             );
+            tokio::spawn(metrics::engagement_loop(pool.clone()));
             let mut listeners = Vec::new();
             for addr in &cfg.listen {
                 let l = tokio::net::TcpListener::bind(addr)
@@ -256,6 +277,42 @@ async fn main() -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 print!("{}", inspect::print_scene(&report));
+            }
+        }
+        Cmd::Eval {
+            days,
+            k,
+            list,
+            json,
+            set,
+        } => {
+            let pool = db::connect(cfg.database_url()?).await?;
+            let defaults = ranker::Params::default();
+            let tuned = defaults.with_overrides(&set)?;
+            let now = time::OffsetDateTime::now_utc();
+            let cutoff = now - time::Duration::days(days);
+            let snap = features::Snapshot::load(&pool, &defaults, &cfg.excluded_tags).await?;
+            let today = queues::load_activity(&pool, &defaults, now).await?;
+            let opts = eval::Options { k, list_len: list };
+            let with_overrides = if set.is_empty() {
+                None
+            } else {
+                // Overrides of feature-building parameters need their own snapshot.
+                let tuned_snap =
+                    features::Snapshot::load(&pool, &tuned, &cfg.excluded_tags).await?;
+                Some(eval::replay(&tuned_snap, &today, &tuned, cutoff, opts))
+            };
+            let report = eval::Report {
+                holdout_days: days,
+                k,
+                default: eval::replay(&snap, &today, &defaults, cutoff, opts),
+                with_overrides,
+                impressions: eval::impressions(&pool, cutoff).await?,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", eval::print(&report));
             }
         }
         Cmd::Dev(cmd) => match cmd {

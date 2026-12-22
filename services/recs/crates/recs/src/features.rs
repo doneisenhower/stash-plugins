@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use arc_swap::ArcSwapOption;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sprs::{CsMat, CsVecView};
 use sqlx::PgPool;
 use time::OffsetDateTime;
@@ -16,7 +16,7 @@ use tracing::{info, warn};
 
 use crate::ranker::Params;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FeatureKind {
     Tag,
@@ -24,7 +24,22 @@ pub enum FeatureKind {
     Studio,
 }
 
+impl TryFrom<String> for FeatureKind {
+    type Error = String;
+    fn try_from(s: String) -> Result<Self, String> {
+        Self::parse(&s).ok_or(s)
+    }
+}
+
 impl FeatureKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tag => "tag",
+            Self::Performer => "performer",
+            Self::Studio => "studio",
+        }
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "tag" => Some(Self::Tag),
@@ -54,6 +69,8 @@ pub struct SceneInfo {
     pub tags: Vec<String>,
     /// A VR scene, by its tags or its file (see vr.rs).
     pub vr: bool,
+    /// When it was played, from Stash's play history, oldest first.
+    pub plays: Vec<OffsetDateTime>,
 }
 
 impl SceneInfo {
@@ -83,6 +100,7 @@ pub struct Dropped {
     pub excluded: Vec<String>,
 }
 
+#[derive(Clone)]
 pub struct Snapshot {
     pub built_at: OffsetDateTime,
     pub build_ms: u128,
@@ -99,6 +117,8 @@ pub struct Snapshot {
     pub columns: Vec<Column>,
     pub dropped: Dropped,
     pub zero_vectors: usize,
+    /// Per row, the scenes often watched in the same session (see cowatch.rs).
+    pub cowatch: Vec<Vec<crate::cowatch::Neighbour>>,
 }
 
 /// Raw inputs to [`Snapshot::build`], as read from Postgres.
@@ -112,6 +132,19 @@ pub struct Inputs {
 impl Snapshot {
     pub fn row(&self, i: usize) -> CsVecView<'_, f32> {
         self.matrix.outer_view(i).expect("row in range")
+    }
+
+    /// A scene's `k` most specific tags (highest IDF): the ones worth offering as
+    /// "less of" choices. Excluded and too-common tags aren't in the matrix.
+    pub fn top_tags(&self, row: usize, k: usize) -> Vec<String> {
+        let mut tags: Vec<&Column> = self
+            .row(row)
+            .iter()
+            .map(|(c, _)| &self.columns[c])
+            .filter(|c| c.kind == FeatureKind::Tag)
+            .collect();
+        tags.sort_by(|a, b| b.idf.total_cmp(&a.idf).then(a.name.cmp(&b.name)));
+        tags.into_iter().take(k).map(|c| c.name.clone()).collect()
     }
 
     pub fn scene(&self, id: i32) -> Option<(usize, &SceneInfo)> {
@@ -269,6 +302,7 @@ impl Snapshot {
         }
         let matrix = CsMat::new((scenes.len(), columns.len()), indptr, indices, data);
         let by_column = matrix.to_csc();
+        let cowatch = crate::cowatch::build(&scenes, params, None);
 
         Snapshot {
             built_at: OffsetDateTime::now_utc(),
@@ -282,6 +316,7 @@ impl Snapshot {
             columns,
             dropped,
             zero_vectors,
+            cowatch,
         }
     }
 
@@ -294,7 +329,7 @@ impl Snapshot {
         let fingerprint = fingerprint(pool).await?;
         let rows: Vec<SceneRow> = sqlx::query_as(
             "SELECT id, title, duration, height, created_at, rating100, o_counter, play_count,
-                    play_duration, resume_time, last_played_at, vr_file
+                    play_duration, resume_time, last_played_at, vr_file, play_history
              FROM scene ORDER BY id",
         )
         .fetch_all(pool)
@@ -379,6 +414,7 @@ struct SceneRow {
     resume_time: f32,
     last_played_at: Option<OffsetDateTime>,
     vr_file: bool,
+    play_history: Vec<OffsetDateTime>,
 }
 
 impl SceneRow {
@@ -399,6 +435,11 @@ impl SceneRow {
             performers: Vec::new(),
             tags: Vec::new(),
             vr: self.vr_file,
+            plays: {
+                let mut p = self.play_history;
+                p.sort_unstable();
+                p
+            },
         }
     }
 }
@@ -409,7 +450,7 @@ pub async fn fingerprint(pool: &PgPool) -> anyhow::Result<String> {
         "SELECT concat_ws('|',
            (SELECT count(*) FROM scene),
            (SELECT max(updated_at) FROM scene),
-           (SELECT sum(play_count + o_counter) FROM scene),
+           (SELECT sum(play_count + o_counter + cardinality(play_history)) FROM scene),
            (SELECT sum(play_duration)::bigint FROM scene),
            (SELECT count(*) FILTER (WHERE vr_file) FROM scene),
            (SELECT sum(resume_time)::bigint FROM scene),
@@ -456,7 +497,9 @@ impl Store {
         if self.get().is_some_and(|s| s.fingerprint == fp) {
             return Ok(false);
         }
+        let t = Instant::now();
         let snap = Snapshot::load(pool, &self.params, &self.excluded_tags).await?;
+        crate::metrics::METRICS.snapshot(snap.scenes.len(), snap.columns.len(), t.elapsed());
         self.current.store(Some(Arc::new(snap)));
         Ok(true)
     }
@@ -495,6 +538,7 @@ pub(crate) mod tests {
             performers: vec![],
             tags: vec![],
             vr: false,
+            plays: vec![],
         }
     }
 
