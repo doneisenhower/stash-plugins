@@ -1,0 +1,42 @@
+name: Player Gestures
+description: "VLC-style touch gestures for the video player: swipe for volume and seeking, double-tap to skip, hold for 2× speed. Optional brightness swipe and pinch to zoom."
+version: 0.1.0
+ui:
+  javascript:
+    - player_gestures.js
+  css:
+    - player_gestures.css
+
+settings:
+  seekSeconds:
+    displayName: Double-tap skip (seconds)
+    description: "How far a double-tap on the left or right jumps; each extra tap adds the same again (default: 10)"
+    type: NUMBER
+  swipeSeekSeconds:
+    displayName: Swipe seek range (seconds)
+    description: "How far a horizontal swipe across the whole player seeks (default: 90)"
+    type: NUMBER
+  longPressSpeed:
+    displayName: Hold speed
+    description: "Playback speed while you press and hold the video (default: 2; 1 turns it off)"
+    type: NUMBER
+  volumeBoost:
+    displayName: Volume boost
+    description: Let the volume swipe go past 100%, up to 200%, for quiet videos
+    type: BOOLEAN
+  swipeOutsideFullscreen:
+    displayName: Vertical swipes outside fullscreen
+    description: Also swipe up and down (volume, and brightness if on) on the player in the page. The page then won't scroll when you drag on the video
+    type: BOOLEAN
+  brightnessSwipe:
+    displayName: Brightness swipe
+    description: Swiping up and down on the left half changes brightness (dims or brightens the picture) instead of volume
+    type: BOOLEAN
+  pinchZoom:
+    displayName: Pinch to zoom
+    description: Pinch out to zoom the picture to fill the screen (cropping the edges), pinch in to fit it again
+    type: BOOLEAN
+  disableHaptics:
+    displayName: Disable vibration
+    description: Don't buzz on skips, speed-up and passing 100% volume
+    type: BOOLEAN

@@ -1,0 +1,94 @@
+/* player-gestures. On the in-page player, vertical drags still scroll the page;
+   in fullscreen (or with "swipe outside fullscreen" on) every drag is a gesture. */
+.video-js {
+  touch-action: pan-y;
+}
+
+.video-js.vjs-fullscreen,
+html.pg-swipe-anywhere .video-js {
+  touch-action: none;
+}
+
+.video-js .pg-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.video-js .pg-dim {
+  background: #000;
+  opacity: 0;
+}
+
+.video-js .pg-bright {
+  display: none;
+}
+
+.video-js .pg-hud {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  min-width: 7rem;
+  padding: 0.6rem 1rem;
+  border-radius: 0.75rem;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 1.4rem;
+  font-weight: 600;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition: opacity 0.15s;
+  /* Above Stash's big buttons and captions; it never takes touches. */
+  z-index: 3;
+}
+
+.video-js .pg-hud.pg-show {
+  opacity: 1;
+}
+
+/* Double-tap seeks show on the side that was tapped. */
+.video-js .pg-hud.pg-back {
+  left: 18%;
+}
+
+.video-js .pg-hud.pg-forward {
+  left: 82%;
+}
+
+/* Hold-to-speed-up sits at the top, out of the way. */
+.video-js .pg-hud.pg-speed {
+  top: 12%;
+  min-width: 0;
+  font-size: 1.1rem;
+}
+
+.video-js .pg-hud .pg-detail {
+  margin-top: 0.15rem;
+  font-size: 0.9rem;
+  font-weight: 400;
+  opacity: 0.85;
+}
+
+.video-js .pg-hud .pg-bar {
+  position: relative;
+  height: 4px;
+  margin-top: 0.5rem;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.3);
+}
+
+.video-js .pg-hud .pg-fill {
+  height: 100%;
+  border-radius: 2px;
+  background: #fff;
+}
+
+.video-js .pg-hud .pg-mark {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 10px;
+  background: rgba(255, 255, 255, 0.8);
+}
