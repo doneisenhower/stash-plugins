@@ -1,0 +1,6 @@
+name: Mobile Fullscreen
+description: Fixes fullscreen in Stash's video player on Android phones. Rotate to enter and leave fullscreen, and the fullscreen button no longer traps the screen in landscape.
+version: 0.1.0
+ui:
+  javascript:
+    - mobile_fullscreen.js

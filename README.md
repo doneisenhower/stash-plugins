@@ -6,6 +6,7 @@ Plugins for [Stash](https://github.com/stashapp/stash), published as a plugin so
 |---|---|
 | [stash-qbt](plugins/stash_qbt/) | Tags scenes with tracker, category and tags from qBittorrent, and adds the torrent's comment URL |
 | [media-health](plugins/media_health/) | Finds corrupt video files and tags them for review. Repairs them with a qBittorrent recheck, or deletes them along with their torrent data |
+| [mobile-fullscreen](plugins/mobile_fullscreen/) | Fixes fullscreen in Stash's video player on Android phones: rotate to enter and leave fullscreen, and the fullscreen button no longer traps the screen in landscape |
 
 ## Install
 

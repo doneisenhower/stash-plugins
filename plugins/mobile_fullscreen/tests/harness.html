@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<!-- Drives mobile_fullscreen.js's controller with a fake player, screen and sensor.
+     Run by test_mobile_fullscreen.py in headless Chrome; open it in a browser to see results. -->
+<html><head><meta charset="utf-8"><title>mobile-fullscreen tests</title></head>
+<body><pre id="out">running</pre>
+<script src="../mobile_fullscreen.js"></script>
+<script>
+"use strict";
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+function setup(opts = {}) {
+  const log = [];
+  const env = {
+    type: opts.type || "portrait-primary",
+    t: 0,
+    lockOnButtonValue: opts.lockOnButton !== false,
+    motion: null,
+  };
+  const player = {
+    fs: false,
+    isPaused: opts.paused || false,
+    w: opts.w ?? 1920,
+    h: opts.h ?? 1080,
+    isFullscreen() { return this.fs; },
+    paused() { return this.isPaused; },
+    videoWidth() { return this.w; },
+    videoHeight() { return this.h; },
+    requestFullscreen() { log.push("requestFullscreen"); },
+    exitFullscreen() { log.push("exitFullscreen"); },
+  };
+  const ctl = window.mobileFullscreen.createController({
+    orientationType: () => env.type,
+    lock: (o) => { log.push("lock:" + o); return Promise.resolve(); },
+    unlock: () => { log.push("unlock"); },
+    player: () => player,
+    lockOnButton: () => env.lockOnButtonValue,
+    watchMotion: (on) => { env.motion = on; },
+    now: () => env.t,
+  });
+  return { log, env, player, ctl };
+}
+
+// Physical orientations as gravity on the device axes.
+const SIDEWAYS = [9.6, 0.8];
+const UPRIGHT = [0.4, 9.7];
+
+const tests = {
+  async "rotating to landscape while playing enters fullscreen without locking"() {
+    const { log, env, ctl } = setup();
+    env.type = "landscape-primary"; ctl.onOrientationChange();
+    eq(log, ["requestFullscreen"]);
+  },
+  async "rotating to landscape while paused does nothing"() {
+    const { log, env, ctl } = setup({ paused: true });
+    env.type = "landscape-primary"; ctl.onOrientationChange();
+    eq(log, []);
+  },
+  async "rotate in, rotate out: rotating back to portrait exits (bug 1)"() {
+    const { log, env, player, ctl } = setup();
+    env.type = "landscape-primary"; ctl.onOrientationChange();
+    player.fs = true; await ctl.onFullscreenChange();
+    env.type = "portrait-primary"; ctl.onOrientationChange();
+    eq(log, ["requestFullscreen", "exitFullscreen"]);
+  },
+  async "button turns a landscape video sideways, then rotating back exits (bug 2)"() {
+    const { log, env, player, ctl } = setup();
+    player.fs = true; await ctl.onFullscreenChange(); await tick();
+    eq(log, ["lock:landscape"]); eq(ctl.state.locked, true); eq(env.motion, true);
+    env.type = "landscape-primary";        // the lock turned the screen
+    ctl.onMotion(...SIDEWAYS);             // the person turns the phone sideways
+    eq(log, ["lock:landscape", "unlock"]); eq(ctl.state.locked, false);
+    env.t = 5000;
+    ctl.onMotion(...UPRIGHT); env.type = "portrait-primary"; ctl.onOrientationChange();
+    eq(log, ["lock:landscape", "unlock", "exitFullscreen"]);
+  },
+  async "button with the phone's auto-rotate off keeps landscape instead of flipping back"() {
+    const { log, env, player, ctl } = setup();
+    player.fs = true; await ctl.onFullscreenChange(); await tick();
+    env.type = "landscape-primary";
+    env.t = 1000; ctl.onMotion(...SIDEWAYS);           // released
+    env.t = 1200; env.type = "portrait-primary";       // system snaps back: auto-rotate off
+    ctl.onOrientationChange(); await tick();
+    eq(log, ["lock:landscape", "unlock", "lock:landscape"]);
+    eq(ctl.state.autoRotateOff, true); eq(ctl.state.locked, true);
+    env.type = "landscape-primary"; env.t = 3000; ctl.onMotion(...SIDEWAYS);
+    eq(log.length, 3, "does not release again this session");
+  },
+  async "button does not lock a portrait video"() {
+    const { log, player, ctl } = setup({ w: 1080, h: 1920 });
+    player.fs = true; await ctl.onFullscreenChange();
+    eq(log, []);
+  },
+  async "Stash's disable-auto-rotate setting turns the button lock off"() {
+    const { log, player, ctl } = setup({ lockOnButton: false });
+    player.fs = true; await ctl.onFullscreenChange();
+    eq(log, []);
+  },
+  async "leaving fullscreen while locked releases the lock and stops motion events"() {
+    const { log, env, player, ctl } = setup();
+    player.fs = true; await ctl.onFullscreenChange(); await tick();
+    player.fs = false; await ctl.onFullscreenChange();
+    eq(log, ["lock:landscape", "unlock"]); eq(env.motion, false); eq(ctl.state.locked, false);
+  },
+  async "a second scene in the queue behaves the same as the first (bug 3)"() {
+    const { log, env, player, ctl } = setup();
+    for (let scene = 0; scene < 3; scene++) {
+      env.type = "landscape-primary"; ctl.onOrientationChange();
+      player.fs = true; await ctl.onFullscreenChange();
+      env.type = "portrait-primary"; ctl.onOrientationChange();
+      player.fs = false; await ctl.onFullscreenChange();
+    }
+    eq(log, ["requestFullscreen", "exitFullscreen", "requestFullscreen", "exitFullscreen", "requestFullscreen", "exitFullscreen"]);
+  },
+  async "small tilts while sideways do not count as upright"() {
+    const { log, env, player, ctl } = setup();
+    player.fs = true; await ctl.onFullscreenChange(); await tick();
+    ctl.onMotion(5.0, 4.5);                // ambiguous: neither axis dominant
+    eq(ctl.state.locked, true); eq(log, ["lock:landscape"]);
+  },
+};
+
+function eq(a, b, msg) {
+  const A = JSON.stringify(a), B = JSON.stringify(b);
+  if (A !== B) throw new Error(`${msg ? msg + ": " : ""}expected ${B}, got ${A}`);
+}
+
+(async () => {
+  const lines = [];
+  let failed = 0;
+  for (const [name, fn] of Object.entries(tests)) {
+    try { await fn(); lines.push(`PASS ${name}`); }
+    catch (e) { failed++; lines.push(`FAIL ${name}: ${e.message}`); }
+  }
+  lines.push(failed ? `${failed} FAILED` : "ALL PASSED");
+  document.getElementById("out").textContent = lines.join("\n");
+})();
+</script>
+</body></html>
