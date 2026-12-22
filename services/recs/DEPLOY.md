@@ -105,6 +105,7 @@ spec:
 - **Image access.** New GHCR packages are often private. Make the package public, or add an `imagePullSecret`.
 - **Egress.** With default-deny egress, also allow DNS, Stash and the database.
 - **Memory.** 256 Mi is a starting point. Check `kubectl top pod` after the first full sync.
+- **Metrics.** recs serves Prometheus metrics at `/metrics` on the same port. To scrape them, add a second `from` entry for your Prometheus pods (a NetworkPolicy can't tell paths apart, so keep Prometheus in-cluster), then import [`grafana-dashboard.json`](grafana-dashboard.json). With the Prometheus Operator, a `PodMonitor` on `app: stash-recs`, port `http`, path `/metrics` does it.
 
 ## 3. Point Stash at it
 
@@ -122,3 +123,9 @@ curl -s localhost:8000/readyz     # → ready
 Then open **For You** in Stash.
 
 To see why scenes rank where they do, set `RECS_DEBUG=true` for a while and open `http://localhost:8000/debug/` through the port-forward. Turn it off again afterwards.
+
+To measure how good the recommendations are, run `recs eval` once there's some history. It only reads:
+
+```sh
+kubectl -n <ns> exec deploy/stash-recs -- /recs eval   # runs the binary directly: the image has no shell
+```
