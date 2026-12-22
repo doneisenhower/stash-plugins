@@ -1,0 +1,26 @@
+# Weekly dependency updates, grouped so each ecosystem opens at most one PR a week
+# (security fixes still come on their own, straight away).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /services/recs
+    schedule: { interval: weekly, day: monday }
+    groups:
+      rust:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories: [/services/recs, /exporters/stash_exporter]
+    schedule: { interval: weekly, day: monday }
+    groups:
+      images:
+        patterns: ["*"]
