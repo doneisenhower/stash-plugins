@@ -18,14 +18,14 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # versions and dates come from git history
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
       - id: pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
       # Plugins with a build step: their outputs are packaged through '# artifacts:'.
       - name: Build the recs shim (static x86_64, runs on glibc and musl Stash)
         run: |
@@ -36,7 +36,7 @@ jobs:
              && install -m 0755 -o '"$(id -u)"' -g '"$(id -g)"' /tmp/target/release/recs-shim /out/recs-shim'
           file plugins/recs/bin/recs-shim | grep -q static
       - run: python scripts/build_index.py _site --require-artifacts --site-url "${{ steps.pages.outputs.base_url }}"
-      - uses: actions/upload-pages-artifact@v4
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
@@ -48,4 +48,4 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
