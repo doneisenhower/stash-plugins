@@ -32,14 +32,15 @@ pub struct Config {
     #[arg(long, env = "EXCLUDED_TAGS", global = true, value_delimiter = ',')]
     pub excluded_tags: Vec<String>,
 
-    /// Address for the HTTP API.
+    /// Addresses for the HTTP API, comma-separated.
     #[arg(
         long,
         env = "RECS_LISTEN",
         global = true,
+        value_delimiter = ',',
         default_value = "0.0.0.0:8000"
     )]
-    pub listen: SocketAddr,
+    pub listen: Vec<SocketAddr>,
 
     /// Enable /debug routes. Never expose them through an Ingress.
     #[arg(long, env = "RECS_DEBUG", global = true, default_value_t = false)]

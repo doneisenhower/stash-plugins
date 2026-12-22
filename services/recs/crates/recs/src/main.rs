@@ -7,6 +7,7 @@ mod debug;
 mod dev;
 mod features;
 mod inspect;
+mod queues;
 mod ranker;
 mod stash;
 mod sync;
@@ -142,19 +143,38 @@ async fn main() -> anyhow::Result<()> {
                     .clone()
                     .watch(pool.clone(), std::time::Duration::from_secs(15)),
             );
-            let listener = tokio::net::TcpListener::bind(cfg.listen)
-                .await
-                .with_context(|| format!("binding {}", cfg.listen))?;
-            info!(listen = %cfg.listen, debug = cfg.debug, sync = !no_sync, "serving");
+            let mut listeners = Vec::new();
+            for addr in &cfg.listen {
+                let l = tokio::net::TcpListener::bind(addr)
+                    .await
+                    .with_context(|| format!("binding {addr}"))?;
+                listeners.push(l);
+            }
+            info!(listen = ?cfg.listen, debug = cfg.debug, sync = !no_sync, "serving");
             let app = api::router(api::AppState {
                 pool,
                 stash,
                 cfg,
                 store,
             });
-            axum::serve(listener, app)
-                .with_graceful_shutdown(shutdown())
-                .await?;
+            let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+            let mut servers = tokio::task::JoinSet::new();
+            for l in listeners {
+                let mut stop = stop_tx.subscribe();
+                let app = app.clone();
+                servers.spawn(async move {
+                    axum::serve(l, app)
+                        .with_graceful_shutdown(async move {
+                            let _ = stop.recv().await;
+                        })
+                        .await
+                });
+            }
+            shutdown().await;
+            let _ = stop_tx.send(());
+            while let Some(r) = servers.join_next().await {
+                r??;
+            }
         }
         Cmd::Sync {
             kind,

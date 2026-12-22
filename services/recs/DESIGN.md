@@ -358,9 +358,9 @@ version: 0.1.0
 # version-paths: services/recs/crates/recs-shim
 # artifacts: bin/recs-shim
 exec:
-  - sh
+  - /bin/sh
   - "{pluginDir}/recs-shim.sh"
-  - "http://recs.<namespace>.svc.cluster.local:8000"   # edit for your cluster
+  - "http://recs:8000"   # default; RECS_URL in Stash's environment overrides it
 interface: raw
 errLog: info
 ui:
@@ -369,7 +369,9 @@ ui:
 ```
 
 ### recs-shim
-- One static binary for `x86_64-unknown-linux-musl` [default: x86_64 only]. The only thing it needs in the Stash image is `/bin/sh` for the wrapper. `recs-shim.sh` runs `chmod +x` on the binary if the bit is missing, then runs `exec "$dir/bin/recs-shim" "$@"`. **[unverified]** It is not yet known whether Stash's package installer keeps file modes from the zip, so check this in M3.
+- One static binary for `x86_64-unknown-linux-musl` [default: x86_64 only]. The only thing it needs in the Stash image is `/bin/sh` for the wrapper. `recs-shim.sh` runs `chmod +x` on the binary if the bit is missing, then runs `exec "$dir/bin/recs-shim" "$@"`. `build_index.py` stores the executable bit in the zip. **[unverified]** It is not yet known whether Stash's package installer keeps it, which is why the wrapper exists.
+- **[verified]** The static-pie binary runs unchanged on the official Alpine (musl) Stash image, on glibc hosts and in `debian:stable-slim`. That covers patched glibc builds of Stash.
+- Service URL: `RECS_URL` in the Stash container's environment wins over the manifest argument, so a plugin update never resets it.
 - Source: `services/recs/crates/recs-shim/`.
 - Dependencies: `ureq` (blocking HTTP, no async runtime), `serde` and `serde_json`. Nothing else. Build with `opt-level = "z"`, LTO and `strip` to keep it small.
 - Reads JSON on stdin. Uses `args.op` to pick from a fixed map of operations to method and path. Never accepts a URL or path from the browser.
@@ -377,6 +379,8 @@ ui:
 - It contains no logic beyond this. If it seems to need any, that logic belongs in the service.
 
 ### UI
+M3 ships the "Up next" tab (4). The rest come with M4.
+
 1. **Nav item** "For You" → `/plugins/recs`
 2. **For You page:** shelves as horizontal rows, then the main grid with infinite scroll. Buttons for Refresh and Play all.
 3. **Card:** screenshot, preview video on hover, duration, title, studio, performers, reasons, and a dislike button that removes the card with an undo.
@@ -384,6 +388,8 @@ ui:
 
 ### Playing
 Clicking a card plays that scene and the ones after it. "Play all" starts at position 0. In both cases the plugin calls the `play` operation with the queue ID and position, then navigates to the returned `url`, or shows the returned message as a toast if `url` is null. All validation happens in the service (section 8).
+
+**[verified]** Stash v0.32 navigates to the queue URL and plays it. A queue holding a scene deleted since it was built plays the rest: the service drops IDs missing from the mirror, then confirms the rest with a `findScenes(ids:)` read, dropping the IDs Stash names as missing and retrying.
 
 ### Events
 - `seen`: card at least 50% visible for 1 second, using IntersectionObserver.
@@ -398,6 +404,8 @@ The reference device is a **Pixel 6a** in Chrome: a 412 × 915 CSS pixel viewpor
 - **Touch, not hover.** Tap targets are at least 48 × 48 px. Hover previews become a muted preview that plays while a card is centred in view on touch devices. Dislike is a visible button with an undo toast, not a gesture-only action.
 - **Thumb reach.** Play all and Refresh sit within thumb reach at the bottom of the screen on phones.
 - **Inputs** use 16 px text so mobile browsers do not zoom on focus.
+- **Stash's bottom navbar.** On phones Stash moves its navbar to the bottom. `recs.js` measures it and keeps Play all and toasts above it. Cards switch between rows and a grid by the pane's width (a container query), because on desktop the tab lives in a narrow sidebar.
+- **Fullscreen.** Stash's player has rotate-to-fullscreen bugs on Android (rotating back doesn't exit, the button locks landscape, and handlers stack up as a queue plays). They're fixed by a separate UI-only plugin, `plugins/mobile_fullscreen/`, because they aren't specific to recs.
 - **Playback** uses Stash's own player and queue (`/scenes/{id}?qs=…&autoplay=true&continue=true`). Check how Stash's scene page and queue behave on the phone in M3. If Stash's UI is what gets in the way, that is the trigger for the standalone PWA in section 12.
 - The `/debug` page is responsive too, with results first on a phone.
 
@@ -446,9 +454,9 @@ This file moves to `services/recs/DESIGN.md` when the folder is created.
 
 ### Fitting the repo's publishing
 - `scripts/build_index.py` zips only files tracked by git, and versions a plugin by the last commit that touched its folder. Both break for the shim, whose binaries are built in CI and whose source lives outside `plugins/recs/`. Extend the script with two manifest comments, in the same style as `#pkgignore` and `# requires:`:
-  - `# artifacts: <paths>`: untracked files to include. The build fails if any are missing.
+  - `# artifacts: <paths>`: untracked files to include. A missing one skips the plugin with a warning, so `ci.yml`'s index check runs without building the shim. Pages passes `--require-artifacts`, which makes it a failure.
   - `# version-paths: <paths>`: extra folders whose commits also count toward the plugin's version.
-- `pages.yml` builds the shim into `plugins/recs/bin/` before running `build_index.py`, using `cargo zigbuild` [default] for the musl target. Add `plugins/recs/bin/` to `.gitignore`.
+- `pages.yml` builds the shim into `plugins/recs/bin/` before running `build_index.py`, in a `rust:1-alpine` container (the same as `just shim`), so the binary is static. `plugins/recs/.gitignore` ignores `bin/`.
 - A new `recs.yml` workflow, path-filtered to `services/recs/**` and `plugins/recs/**`, runs `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` against a Postgres service container. It then builds the image for linux/amd64 and pushes it to `ghcr.io/<owner>/recs`, mirroring `exporter-image.yml`.
 - The existing `ci.yml` needs no change: there are no Python files under `plugins/recs/`.
 - Add recs to the root README's plugin table, with a note that it needs the service running.
@@ -562,6 +570,7 @@ Feature matrix, `related`, `recs explain related`, `recs scene`, and the `/debug
 **M3: Plugin, end to end**
 `recs-shim` and its packaging (the `build_index.py` changes, `pages.yml`), "Up next" tab, the `play` operation, events, request IDs, the debug overlay.
 *Done when:* the plugin installs from the published source, it works well in the installed Stash app on the Pixel 6a (checked at 412 × 915 in headless Chrome, then on the phone), pressing play runs through several scenes unattended, a deleted scene in the list does not break it, and the shim's round-trip time through `runPluginOperation` has been measured.
+*Status:* checked locally against the compose Stash (v0.32.1). Verified: the tab at 412 × 915, 900 and 1400 px in headless Chrome; dislike and undo; Play all opening Stash's queue; a queue with deleted scenes playing the rest; a round trip through `runPluginOperation` of about 3 ms for `health` and about 25 ms for `related`. Still open: installing from the published source, the real phone, and unattended playback through several scenes.
 
 **M4: Home**
 Engagement weights, home ranking, shelves, For You page, dislikes, fatigue.
@@ -614,7 +623,7 @@ For integration tests, the official `stash-linux` release binary runs headless w
 - Keep the plugin a shim. Logic goes in the service. `recs-shim` depends on `ureq`, `serde` and `serde_json` only.
 - Use well-established crates for the heavy work (maths, HTTP, SQL) rather than hand-rolling it.
 - Do not add auth, multi-user support, an LLM or embeddings in v1.
-- Stash is read-only, everywhere in recs, including dev commands. The GraphQL client refuses mutations; do not work around it. Any future write needs an explicit decision.
+- Stash is read-only, everywhere in recs, including dev commands. The GraphQL client refuses mutations; do not work around it. Any future write needs an explicit decision. The plugin UI calling `runPluginOperation` is not an exception: it is a mutation by name, but only starts the shim and changes no Stash data.
 - Never log titles or viewing history above debug level.
 - Every new ranking or sync feature ships with a way to inspect it: a `recs` subcommand or `/debug` route, and a breakdown field if it affects scores. Keep `just dev` working.
 - Follow the repo's conventions. Read the root README and `scripts/build_index.py` before touching packaging.

@@ -138,6 +138,47 @@ impl Stash {
             .await
     }
 
+    /// Which of `ids` still exist in Stash, in order. `findScenes(ids:)` fails the whole
+    /// call on any missing ID (DESIGN.md section 4), so drop the ID it names and retry.
+    pub async fn existing_scenes(&self, ids: &[i32]) -> Result<Vec<i32>, StashError> {
+        #[derive(Deserialize)]
+        struct Data {
+            #[serde(rename = "findScenes")]
+            find_scenes: Page<IdOnly>,
+        }
+        #[derive(Deserialize)]
+        struct IdOnly {
+            #[serde(deserialize_with = "de_id")]
+            id: i32,
+        }
+        let mut ids: Vec<i32> = ids.to_vec();
+        for _ in 0..10 {
+            if ids.is_empty() {
+                // An empty list matches the whole library: never send one.
+                return Ok(ids);
+            }
+            let vars = json!({ "ids": ids.iter().map(i32::to_string).collect::<Vec<_>>() });
+            let q = "query($ids: [ID!]) { findScenes(ids: $ids, filter: {per_page: -1}) { count scenes { id } } }";
+            match self.query::<Data>(q, vars).await {
+                Ok(d) => {
+                    let found: std::collections::HashSet<i32> =
+                        d.find_scenes.scenes.iter().map(|s| s.id).collect();
+                    ids.retain(|id| found.contains(id));
+                    return Ok(ids);
+                }
+                Err(StashError::GraphQl(msgs)) => {
+                    let missing: Vec<i32> = msgs.iter().filter_map(|m| missing_id(m)).collect();
+                    if missing.is_empty() {
+                        return Err(StashError::GraphQl(msgs));
+                    }
+                    ids.retain(|id| !missing.contains(id));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(StashError::GraphQl(vec!["too many missing scenes".into()]))
+    }
+
     /// One page of activity for scenes matching `scene_filter`.
     pub async fn activity_page(
         &self,
@@ -211,6 +252,15 @@ fn write_operation(query: &str) -> Option<&'static str> {
         "subscription" => Some("subscription"),
         _ => Some("unrecognised operation"),
     }
+}
+
+/// The ID in Stash's "scene with id 9999 not found" error.
+fn missing_id(msg: &str) -> Option<i32> {
+    let rest = msg.split("scene with id ").nth(1)?;
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
 }
 
 fn truncate(s: &str, max: usize) -> String {
@@ -388,6 +438,16 @@ mod tests {
             .query::<Value>("mutation { metadataScan(input: {}) }", json!({}))
             .await;
         assert!(matches!(r, Err(StashError::ReadOnly("mutation"))));
+    }
+
+    #[test]
+    fn reads_the_missing_id_from_stash_errors() {
+        assert_eq!(missing_id("scene with id 9999 not found"), Some(9999));
+        assert_eq!(
+            missing_id("input: findScenes scene with id 12 not found"),
+            Some(12)
+        );
+        assert_eq!(missing_id("duplicate id found"), None);
     }
 
     #[test]

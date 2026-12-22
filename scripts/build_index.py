@@ -16,7 +16,14 @@ Manifest conventions (same as CommunityScripts):
   - a line starting with '#pkgignore' leaves the plugin out of the index
   - '# requires: other_id, another_id' declares package dependencies
 
-Usage: python3 scripts/build_index.py [out_dir] [--site-url URL]   (default: _site)
+Extensions for plugins with a build step:
+  - '# artifacts: bin/tool' packages build outputs that git ignores. A missing
+    artifact skips the plugin with a warning, or fails with --require-artifacts.
+  - '# version-paths: services/x' are extra repo paths (from the root) whose
+    commits also change the plugin's version and date.
+
+Usage: python3 scripts/build_index.py [out_dir] [--site-url URL] [--require-artifacts]
+       (default out_dir: _site)
 """
 
 from __future__ import annotations
@@ -104,25 +111,52 @@ def build_zip(dest: Path, plugin_dir: Path, files: List[Path]) -> None:
             zf.writestr(info, f.read_bytes())
 
 
-def build_package(manifest: Path, out: Path) -> Optional[Package]:
+def comment_list(text: str, key: str) -> List[str]:
+    """The comma-separated values of a '# key: a, b' manifest comment."""
+    m = re.search(rf"^#[ \t]*{key}:[ \t]*(.+)$", text, re.MULTILINE)
+    return [v.strip() for v in m.group(1).split(",") if v.strip()] if m else []
+
+
+def artifact_files(plugin_dir: Path, names: List[str]) -> List[Path]:
+    """Build outputs named by '# artifacts:'. Raises FileNotFoundError naming the missing ones."""
+    files = []
+    for name in names:
+        p = (plugin_dir / name).resolve()
+        if plugin_dir.resolve() not in p.parents:
+            raise SystemExit(f"{plugin_dir.relative_to(ROOT)}: artifact {name!r} is outside the plugin")
+        files.append(p)
+    missing = [str(f.relative_to(ROOT)) for f in files if not f.is_file()]
+    if missing:
+        raise FileNotFoundError(", ".join(missing))
+    return files
+
+
+def build_package(manifest: Path, out: Path, require_artifacts: bool = False) -> Optional[Package]:
     text = manifest.read_text(encoding="utf-8")
     if re.search(r"^#pkgignore", text, re.MULTILINE):
         return None
     plugin_dir = manifest.parent
     plugin_id = manifest.stem  # Stash uses the manifest file name as the plugin ID
     rel_dir = str(plugin_dir.relative_to(ROOT))
-    commit = git("log", "-1", "--format=%h", "--", rel_dir)
-    date = git("log", "-1", "--date=format-local:%Y-%m-%d %H:%M:%S", "--format=%ad", "--", rel_dir)
+    paths = [rel_dir] + comment_list(text, "version-paths")
+    commit = git("log", "-1", "--format=%h", "--", *paths)
+    date = git("log", "-1", "--date=format-local:%Y-%m-%d %H:%M:%S", "--format=%ad", "--", *paths)
     if not commit or not date:
         raise SystemExit(f"{rel_dir}: no git history; commit it first (CI needs fetch-depth: 0)")
 
     files = package_files(plugin_dir)
     if manifest not in files:
         raise SystemExit(f"{manifest.relative_to(ROOT)} is not tracked by git")
+    try:
+        files = sorted(set(files) | set(artifact_files(plugin_dir, comment_list(text, "artifacts"))))
+    except FileNotFoundError as e:
+        if require_artifacts:
+            raise SystemExit(f"{plugin_id}: missing build artifacts: {e}") from None
+        print(f"warning: skipping {plugin_id}: missing build artifacts: {e}", file=sys.stderr)
+        return None
     zip_path = out / f"{plugin_id}.zip"
     build_zip(zip_path, plugin_dir, files)
 
-    req = re.search(r"^#[ \t]*requires:[ \t]*(.+)$", text, re.MULTILINE)
     return Package(
         id=plugin_id,
         name=manifest_field(text, "name", manifest),
@@ -131,7 +165,7 @@ def build_package(manifest: Path, out: Path) -> Optional[Package]:
         date=date,
         path=zip_path.name,
         sha256=hashlib.sha256(zip_path.read_bytes()).hexdigest(),
-        requires=[r.strip() for r in req.group(1).split(",") if r.strip()] if req else [],
+        requires=comment_list(text, "requires"),
         files=[f.relative_to(plugin_dir).as_posix() for f in files],
     )
 
@@ -225,6 +259,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out_dir", nargs="?", default="_site")
     ap.add_argument("--site-url", help="public base URL, shown on the landing page")
+    ap.add_argument("--require-artifacts", action="store_true",
+                    help="fail, instead of skipping the plugin, when a '# artifacts:' file is missing")
     args = ap.parse_args(argv)
 
     out = Path(args.out_dir).resolve()
@@ -236,7 +272,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if dupes:
         raise SystemExit(f"duplicate plugin IDs: {', '.join(dupes)}")
 
-    packages = [p for p in (build_package(m, out) for m in manifests) if p is not None]
+    packages = [p for p in (build_package(m, out, args.require_artifacts) for m in manifests) if p is not None]
     known = {p.id for p in packages}
     for p in packages:
         missing = [r for r in p.requires if r not in known]

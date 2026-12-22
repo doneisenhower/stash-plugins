@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use axum::extract::{Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -35,7 +35,11 @@ pub fn router(state: AppState) -> Router {
     let mut app = Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(readyz))
-        .route("/v1/sync", post(start_sync));
+        .route("/v1/sync", post(start_sync))
+        .route("/v1/related", post(related))
+        .route("/v1/queue/{id}", get(queue_page))
+        .route("/v1/play", post(play))
+        .route("/v1/events", post(events));
     if state.cfg.debug {
         app = app
             .route(
@@ -141,4 +145,129 @@ async fn start_sync(
         lock.release().await;
     });
     Ok((StatusCode::ACCEPTED, Json(json!({ "accepted": true }))))
+}
+
+fn snapshot(s: &AppState) -> Result<std::sync::Arc<crate::features::Snapshot>, ApiError> {
+    s.store.get().ok_or_else(|| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "recs is still loading its data; try again shortly".into(),
+        )
+    })
+}
+
+fn queue_error(e: crate::queues::QueueError) -> ApiError {
+    use crate::queues::QueueError;
+    use crate::ranker::RankError;
+    match e {
+        QueueError::NotFound(_) => ApiError(StatusCode::NOT_FOUND, e.to_string()),
+        QueueError::Rank(RankError::UnknownScene(_)) => {
+            ApiError(StatusCode::NOT_FOUND, e.to_string())
+        }
+        QueueError::Rank(RankError::NoFeatures(_)) => {
+            ApiError(StatusCode::UNPROCESSABLE_ENTITY, e.to_string())
+        }
+        QueueError::Other(e) => e.into(),
+    }
+}
+
+#[derive(Deserialize)]
+struct RelatedRequest {
+    scene_id: i32,
+    #[serde(default = "default_queue_len")]
+    limit: usize,
+    #[serde(default = "default_page")]
+    page: usize,
+    #[serde(default)]
+    explain: bool,
+}
+
+fn default_queue_len() -> usize {
+    100
+}
+
+fn default_page() -> usize {
+    20
+}
+
+async fn related(
+    State(s): State<AppState>,
+    Json(req): Json<RelatedRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let snap = snapshot(&s)?;
+    let page = crate::queues::create_related(
+        &s.pool,
+        &snap,
+        s.store.params(),
+        req.scene_id,
+        req.limit.clamp(1, 500),
+        req.page.clamp(1, 200),
+        req.explain,
+    )
+    .await
+    .map_err(queue_error)?;
+    Ok(Json(
+        serde_json::to_value(page).map_err(anyhow::Error::from)?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct PageQuery {
+    #[serde(default)]
+    offset: i32,
+    #[serde(default = "default_page")]
+    limit: usize,
+}
+
+async fn queue_page(
+    State(s): State<AppState>,
+    Path(id): Path<uuid::Uuid>,
+    Query(q): Query<PageQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let snap = snapshot(&s)?;
+    let page = crate::queues::read_page(&s.pool, &snap, id, q.offset, q.limit.clamp(1, 200))
+        .await
+        .map_err(queue_error)?;
+    Ok(Json(
+        serde_json::to_value(page).map_err(anyhow::Error::from)?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct PlayRequest {
+    queue_id: uuid::Uuid,
+    #[serde(default)]
+    position: i32,
+}
+
+async fn play(
+    State(s): State<AppState>,
+    Json(req): Json<PlayRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let snap = snapshot(&s)?;
+    let link = crate::queues::play(&s.pool, &snap, s.stash.as_ref(), req.queue_id, req.position)
+        .await
+        .map_err(queue_error)?;
+    Ok(Json(
+        serde_json::to_value(link).map_err(anyhow::Error::from)?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct EventsRequest {
+    events: Vec<crate::queues::Event>,
+}
+
+async fn events(
+    State(s): State<AppState>,
+    Json(req): Json<EventsRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if req.events.len() > crate::queues::MAX_EVENTS {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("at most {} events per batch", crate::queues::MAX_EVENTS),
+        ));
+    }
+    let n = crate::queues::record_events(&s.pool, &req.events).await?;
+    Ok(Json(json!({ "accepted": n })))
 }

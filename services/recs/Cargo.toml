@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/recs"]
+members = ["crates/recs", "crates/recs-shim"]
 
 [workspace.package]
 edition = "2024"
@@ -10,3 +10,7 @@ publish = false
 lto = true
 codegen-units = 1
 strip = true
+
+# The shim is started once per plugin call: keep it small and quick to load.
+[profile.release.package.recs-shim]
+opt-level = "z"

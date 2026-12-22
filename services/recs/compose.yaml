@@ -32,7 +32,13 @@ services:
       - stash-generated:/generated
       - stash-cache:/cache
       - stash-blobs:/blobs
-      # M3: mount the plugin here, e.g. ../../plugins/recs:/root/.stash/plugins/recs:ro
+      # The recs plugin from this repo. Build its shim first: `just shim`.
+      - ../../plugins/recs:/root/.stash/plugins/recs:ro
+    environment:
+      # Where the plugin's shim finds the service running on the host (`just dev`).
+      RECS_URL: http://host.docker.internal:${RECS_PORT:-8000}
+    extra_hosts:
+      - host.docker.internal:host-gateway
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9999/healthz >/dev/null 2>&1 || wget -qO- http://127.0.0.1:9999/ >/dev/null"]
       interval: 2s

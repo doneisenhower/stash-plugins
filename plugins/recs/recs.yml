@@ -1,0 +1,18 @@
+name: Recs
+# version-paths: services/recs/crates/recs-shim
+# artifacts: bin/recs-shim
+description: Personal recommendations from the recs service. Adds an "Up next" tab to scene pages that plays as a queue. Needs the recs service running (see services/recs in the source repo).
+version: 0.1.0
+exec:
+  - /bin/sh
+  - "{pluginDir}/recs-shim.sh"
+  # The recs service URL. Set RECS_URL in Stash's environment to override it, so
+  # plugin updates never overwrite your setting.
+  - "http://recs:8000"
+interface: raw
+errLog: info
+ui:
+  javascript:
+    - recs.js
+  css:
+    - recs.css
