@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>recs debug</title>
+<style>
+  :root {
+    --bg: #14181c; --panel: #1d2329; --panel-2: #252c33; --line: #323b44;
+    --text: #e6e9ec; --muted: #9aa5b1; --accent: #4fa3e0; --good: #4caf7d; --bad: #e0605a; --warn: #e0b04f;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
+  header h1 { font-size: 16px; margin: 0; }
+  #status { color: var(--muted); font-size: 13px; display: flex; gap: 14px; flex-wrap: wrap; }
+  #status .err { color: var(--bad); }
+  main { display: grid; grid-template-columns: 300px 1fr; gap: 20px; padding: 20px; }
+  aside { display: flex; flex-direction: column; gap: 16px; }
+  section.box { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+  section.box h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 10px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input, textarea { width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 7px 9px; font: inherit; }
+  textarea { font-family: ui-monospace, monospace; font-size: 12px; min-height: 64px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 6px; padding: 8px 12px; font: inherit; cursor: pointer; }
+  button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--line); padding: 4px 8px; font-size: 12px; }
+  .row { display: flex; gap: 8px; align-items: end; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: var(--panel-2); border: 1px solid var(--line); color: var(--text); border-radius: 999px; padding: 2px 10px; font-size: 12px; cursor: pointer; }
+  .muted { color: var(--muted); }
+  .error { color: var(--bad); white-space: pre-wrap; }
+  .seed { display: flex; gap: 14px; align-items: flex-start; }
+  .seed img { width: 220px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; margin-top: 14px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; }
+  .thumb { position: relative; aspect-ratio: 16 / 9; background: var(--panel-2); }
+  .thumb img, .seed img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 4px; }
+  .pos { position: absolute; top: 6px; left: 6px; background: rgba(0,0,0,.7); border-radius: 4px; padding: 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .card .body { padding: 10px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .reasons { color: var(--good); font-size: 12px; }
+  .bar { display: flex; height: 6px; background: var(--panel-2); border-radius: 3px; overflow: hidden; }
+  .bar span { display: block; height: 100%; }
+  .nums { display: grid; grid-template-columns: repeat(4, 1fr); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .nums b { display: block; color: var(--text); font-weight: 500; font-size: 12px; }
+  .actions { display: flex; gap: 6px; margin-top: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  td.num, th.num { text-align: right; }
+  tr.click { cursor: pointer; }
+  tr.click:hover td { background: var(--panel-2); }
+  #inspect { margin-top: 20px; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+  details summary { cursor: pointer; color: var(--muted); }
+  pre { background: var(--bg); padding: 10px; border-radius: 6px; overflow: auto; font-size: 12px; }
+  .legend { display: flex; gap: 12px; font-size: 11px; color: var(--muted); }
+  @media (max-width: 800px) {
+    header { flex-wrap: wrap; padding: 10px 14px; }
+    main { grid-template-columns: 1fr; padding: 12px; gap: 12px; }
+    main > aside { order: 2; }  /* results first on a phone */
+    .two { grid-template-columns: 1fr; }
+    .seed { flex-direction: column; }
+    .seed > div:first-child { width: 100% !important; }
+    .grid { grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+    button.ghost { padding: 8px 10px; }
+    input, textarea { font-size: 16px; } /* stops mobile browsers zooming on focus */
+  }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>recs debug</h1>
+  <div id="status">loading…</div>
+  <button class="ghost" id="reload" style="margin-left:auto">Refresh</button>
+</header>
+<main>
+  <aside>
+    <section class="box">
+      <h2>Related</h2>
+      <div class="row">
+        <div style="flex:1"><label for="seed">Seed scene ID</label><input id="seed" inputmode="numeric"></div>
+        <div style="width:70px"><label for="n">Count</label><input id="n" value="20" inputmode="numeric"></div>
+      </div>
+      <label for="set">Overrides, one key=value per line</label>
+      <textarea id="set" placeholder="mmr_lambda=0.5&#10;weight_studio=1"></textarea>
+      <div style="margin-top:10px"><button id="go">Explain</button></div>
+      <label>Most-watched scenes</label>
+      <div class="chips" id="suggested"></div>
+    </section>
+    <section class="box">
+      <h2>Snapshot</h2>
+      <div id="snap" class="muted">…</div>
+    </section>
+    <section class="box">
+      <h2>Sync</h2>
+      <div id="sync" class="muted">…</div>
+    </section>
+  </aside>
+  <div>
+    <div id="result" class="muted">Pick a seed scene to see what is related to it, and why.</div>
+    <div id="inspect"></div>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let stashUrl = "";
+
+// Small DOM helper: never uses innerHTML, so titles and tags render as text.
+function el(tag, attrs = {}, ...children) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v;
+    else if (k === "style") e.style.cssText = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const c of children.flat()) if (c != null) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+const fmt = (x, d = 3) => (x == null ? "–" : Number(x).toFixed(d));
+const dur = (s) => (s == null ? "no file" : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`);
+
+async function getJSON(url) {
+  const r = await fetch(url);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.error || `${r.status} ${r.statusText}`);
+  return body;
+}
+
+function thumb(id) {
+  return el("img", { src: `${stashUrl}/scene/${id}/screenshot`, loading: "lazy", alt: "" });
+}
+
+// ---------------------------------------------------------------- state in the URL
+
+function readHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  return { seed: p.get("seed") || "", n: p.get("n") || "20", set: p.getAll("set") };
+}
+function writeHash(seed, n, set) {
+  const p = new URLSearchParams();
+  if (seed) p.set("seed", seed);
+  p.set("n", n);
+  for (const s of set) p.append("set", s);
+  history.replaceState(null, "", "#" + p.toString());
+}
+function overrides() {
+  return $("set").value.split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+// ---------------------------------------------------------------- status panels
+
+async function loadStatus() {
+  const [snap, sync] = await Promise.allSettled([getJSON("snapshot"), getJSON("sync")]);
+  const status = $("status");
+  status.replaceChildren();
+  if (snap.status === "fulfilled") {
+    const s = snap.value;
+    stashUrl = (s.stash_public_url || "").replace(/\/$/, "");
+    status.append(el("span", {}, `${s.scenes} scenes · ${s.nnz} features set · built ${new Date(s.built_at).toLocaleTimeString()}`));
+    renderSnapshot(s);
+    $("suggested").replaceChildren(...s.suggested_seeds.map((id) => el("span", { class: "chip", onclick: () => explain(id) }, id)));
+  } else {
+    status.append(el("span", { class: "err" }, `snapshot: ${snap.reason.message}`));
+    $("snap").textContent = snap.reason.message;
+  }
+  if (sync.status === "fulfilled") {
+    const y = sync.value;
+    status.append(el("span", {}, `Stash ${y.stash.version || "unreachable"}`));
+    if (y.running) status.append(el("span", { style: "color:var(--warn)" }, "sync running"));
+    const failed = y.jobs.filter((j) => j.last_error);
+    if (failed.length) status.append(el("span", { class: "err" }, `${failed.length} sync job(s) failing`));
+    renderSync(y);
+  }
+}
+
+function renderSnapshot(s) {
+  const kv = (k, v) => el("tr", {}, el("td", {}, k), el("td", { class: "num" }, v));
+  const cols = Object.entries(s.columns).map(([k, v]) => `${v} ${k}s`).join(", ") || "none";
+  $("snap").replaceChildren(
+    el("table", {},
+      kv("scenes", s.scenes), kv("without file", s.scenes_without_file), kv("zero vectors", s.zero_vectors),
+      kv("columns", cols), kv("disliked", s.disliked), kv("build", `${s.build_ms} ms`)),
+    el("details", {}, el("summary", {}, `dropped: ${s.dropped.too_common.length} too common, ${s.dropped.too_rare} too rare, ${s.dropped.excluded.length} excluded`),
+      el("p", { class: "muted" }, "Too common: ", s.dropped.too_common.join(", ") || "none"),
+      el("p", { class: "muted" }, "Excluded: ", s.dropped.excluded.join(", ") || "none")),
+    el("details", {}, el("summary", {}, "parameters"), el("pre", {}, JSON.stringify(s.params, null, 2))));
+}
+
+function renderSync(y) {
+  const rows = y.jobs.map((j) => el("tr", {},
+    el("td", {}, j.job),
+    el("td", {}, j.last_ok_at ? new Date(j.last_ok_at).toLocaleTimeString() : "never"),
+    el("td", { class: "num" }, j.last_duration_ms != null ? `${j.last_duration_ms} ms` : ""),
+    el("td", { class: j.last_error ? "error" : "" }, j.last_error || "ok")));
+  $("sync").replaceChildren(
+    el("table", {}, el("tr", {}, el("th", {}, "job"), el("th", {}, "last ok"), el("th", { class: "num" }, "took"), el("th", {}, "state")), rows),
+    el("p", { class: "muted" }, `mirror: ${y.mirror.scenes} scenes, ${y.mirror.scenes_with_activity} with activity`));
+}
+
+// ---------------------------------------------------------------- related
+
+async function explain(seed) {
+  if (seed != null) $("seed").value = seed;
+  seed = $("seed").value.trim();
+  if (!seed) return;
+  const n = $("n").value.trim() || "20";
+  const set = overrides();
+  writeHash(seed, n, set);
+  const q = new URLSearchParams({ n });
+  for (const s of set) q.append("set", s);
+  $("result").replaceChildren(el("p", { class: "muted" }, "ranking…"));
+  try {
+    const r = await getJSON(`explain/related/${encodeURIComponent(seed)}?${q}`);
+    renderRelated(r);
+    inspect(seed);
+  } catch (e) {
+    $("result").replaceChildren(el("p", { class: "error" }, e.message));
+    $("inspect").replaceChildren();
+  }
+}
+
+function renderRelated(r) {
+  const s = r.seed;
+  const seedBox = el("section", { class: "box" },
+    el("h2", {}, `Related to scene ${s.id} · ${r.ranker}`),
+    el("div", { class: "seed" },
+      el("div", { style: "width:220px;aspect-ratio:16/9" }, thumb(s.id)),
+      el("div", {},
+        el("div", { class: "title" }, s.title || "(untitled)"),
+        el("div", { class: "muted" }, `${dur(s.duration)} · ${s.height || "–"}p · ${s.play_count} plays · o ${s.o_counter}`),
+        el("div", {}, [...s.performers, ...(s.studio ? [s.studio] : [])].join(", ")),
+        el("div", { class: "muted" }, s.tags.join(", ")))),
+    el("div", { class: "legend", style: "margin-top:10px" },
+      el("span", {}, el("i", { style: "background:var(--accent)" }), "seed similarity"),
+      el("span", {}, el("i", { style: "background:var(--bad)" }), "played penalty"),
+      el("span", {}, "norm: relevance scaled 0–1 · sim: max similarity to earlier picks (MMR)")));
+
+  const max = Math.max(...r.items.map((i) => i.breakdown.relevance), 1e-9);
+  const cards = r.items.map((it) => {
+    const b = it.breakdown;
+    const term = (name) => (b.terms.find((t) => t[0] === name) || [0, 0])[1];
+    const seedW = Math.max(0, term("seed_cos")) / max * 100;
+    const penW = Math.abs(term("played_penalty")) / max * 100;
+    return el("div", { class: "card" },
+      el("div", { class: "thumb" }, thumb(it.scene_id), el("span", { class: "pos" }, `#${it.position + 1} · ${it.scene_id}`)),
+      el("div", { class: "body" },
+        el("div", { class: "title", title: it.scene.title || "" }, it.scene.title || "(untitled)"),
+        el("div", { class: "reasons" }, it.reasons.join(" · ") || "no shared features"),
+        el("div", { class: "bar", title: "score terms" },
+          el("span", { style: `width:${seedW}%;background:var(--accent)` }),
+          el("span", { style: `width:${penW}%;background:var(--bad)` })),
+        el("div", { class: "nums" },
+          el("span", {}, el("b", {}, fmt(it.score)), "score"),
+          el("span", {}, el("b", {}, fmt(term("seed_cos"))), "seed"),
+          el("span", {}, el("b", {}, fmt(b.relevance_norm, 2)), "norm"),
+          el("span", {}, el("b", {}, fmt(b.max_sim_to_picked, 2)), "sim")),
+        el("div", { class: "muted", style: "font-size:12px" }, `${dur(it.scene.duration)} · ${it.scene.play_count} plays`),
+        el("div", { class: "actions" },
+          el("button", { class: "ghost", onclick: () => explain(it.scene_id) }, "Use as seed"),
+          el("button", { class: "ghost", onclick: () => inspect(it.scene_id) }, "Inspect"))));
+  });
+  $("result").replaceChildren(seedBox,
+    r.items.length ? el("div", { class: "grid" }, cards) : el("p", { class: "muted" }, "No related scenes."));
+}
+
+// ---------------------------------------------------------------- scene inspector
+
+async function inspect(id) {
+  const q = new URLSearchParams({ k: "15" });
+  for (const s of overrides()) q.append("set", s);
+  try {
+    const r = await getJSON(`scene/${encodeURIComponent(id)}?${q}`);
+    const s = r.scene;
+    const vec = r.vector.length
+      ? el("table", {},
+          el("tr", {}, el("th", {}, "kind"), el("th", {}, "name"), el("th", { class: "num" }, "df"), el("th", { class: "num" }, "idf"), el("th", { class: "num" }, "weight")),
+          r.vector.map((v) => el("tr", {}, el("td", {}, v.kind), el("td", {}, v.name), el("td", { class: "num" }, v.df), el("td", { class: "num" }, fmt(v.idf, 2)), el("td", { class: "num" }, fmt(v.weight)))))
+      : el("p", { class: "muted" }, "Zero vector: this scene can only appear through exploration.");
+    const near = el("table", {},
+      el("tr", {}, el("th", {}, "scene"), el("th", { class: "num" }, "cos"), el("th", {}, "title")),
+      r.neighbours.map((n) => el("tr", { class: "click", onclick: () => explain(n.scene_id) },
+        el("td", {}, n.scene_id), el("td", { class: "num" }, fmt(n.cos)), el("td", {}, n.title || "(untitled)"))));
+    $("inspect").replaceChildren(el("section", { class: "box" },
+      el("h2", {}, `Scene ${s.id}: ${s.title || "(untitled)"}`),
+      el("p", { class: "muted" }, `${dur(s.duration)} · plays ${s.play_count} · o ${s.o_counter} · rating ${s.rating100 ?? "–"} · resume ${Math.round(s.resume_time)}s`),
+      el("div", { class: "two" },
+        el("div", {}, el("h2", {}, "Vector"), vec,
+          r.not_in_vector.length ? el("p", { class: "muted" }, "Not in vector: ", r.not_in_vector.join(", ")) : null),
+        el("div", {}, el("h2", {}, "Nearest by cosine (click to use as seed)"), near))));
+  } catch (e) {
+    $("inspect").replaceChildren(el("p", { class: "error" }, e.message));
+  }
+}
+
+// ---------------------------------------------------------------- start
+
+$("go").addEventListener("click", () => explain());
+$("seed").addEventListener("keydown", (e) => { if (e.key === "Enter") explain(); });
+$("reload").addEventListener("click", () => { loadStatus(); if ($("seed").value) explain(); });
+const h = readHash();
+$("n").value = h.n;
+$("set").value = h.set.join("\n");
+loadStatus().then(() => { if (h.seed) explain(h.seed); });
+</script>
+</body>
+</html>

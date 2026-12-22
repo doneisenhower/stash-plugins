@@ -1,0 +1,39 @@
+# recs
+
+Personal recommendations inside Stash. Adds an **Up next** tab to every scene page with scenes like the one you're watching. Tap a card or **Play all** and they play as a Stash queue.
+
+The plugin is a thin shim. The [recs service](../../services/recs/) does the work: it mirrors your library, ranks scenes and remembers what you've seen. The service only ever reads from Stash.
+
+Built mobile first: it's tested at Pixel 6a size with Stash installed as an app. Cards play a muted preview when they cross the middle of the screen, every button is at least 48 px, and Play all stays in thumb reach.
+
+## Install
+
+1. Run the recs service where Stash can reach it (see [services/recs/README.md](../../services/recs/README.md)).
+2. Install **Recs** from this repo's plugin source.
+3. If the service isn't at `http://recs:8000`, set `RECS_URL` in the Stash container's environment, for example `RECS_URL=http://recs.media.svc:8000`. This overrides the URL in `recs.yml`, so plugin updates don't reset it.
+4. Reload plugins, then open any scene and pick **Up next**.
+
+For Android, also install **Mobile Fullscreen** from the same source, which fixes Stash's rotate-to-fullscreen bugs.
+
+## How it fits together
+
+```
+recs.js (in Stash's UI)
+  → Stash GraphQL runPluginOperation(plugin_id: "recs")
+    → recs-shim.sh → bin/recs-shim (one process per call; a static binary)
+      → HTTP to the recs service (RECS_URL)
+```
+
+- `bin/recs-shim` is a static x86_64 binary (about 1 MB), so it runs on the official Alpine image and on glibc builds alike. It forwards only a fixed set of operations (`home`, `related`, `queue`, `play`, `events`, `health`) and never touches Stash.
+- `recs.js` only renders and reports. Ranking, queues and validation all happen in the service. Seen events are batched (one call per 5 s at most), because each call starts a process.
+- The `runPluginOperation` call is how plugin UIs reach their backends. It is a GraphQL mutation by name, but it changes no Stash data.
+
+## Debugging
+
+- In the browser console, `localStorage.recsDebug = "1"`, then reload: cards show their rank, score and score terms.
+- `RECS_SHIM_DEBUG=1` in Stash's environment logs request and response bodies to Stash's log. Without it the shim logs one line per call: the op, status and time.
+- From a checkout: `just shim-call related '{"scene_id": 2}'` in `services/recs` pipes one call through the shim exactly as Stash does.
+
+## Building
+
+`bin/` is a build output and isn't in git. `just shim` in `services/recs` builds it in Docker. The published package is built by `.github/workflows/pages.yml`, and its manifest's `# artifacts:` line tells `scripts/build_index.py` to include it.

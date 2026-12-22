@@ -1,0 +1,53 @@
+# Local development only: Postgres for recs and a headless Stash with fixture clips.
+# Start with `just up` (or `just dev`). Ports bind to localhost only.
+name: recs-dev
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: recs
+      POSTGRES_PASSWORD: recs
+      POSTGRES_DB: recs
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "recs", "-d", "recs"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  stash:
+    image: stashapp/stash:${STASH_VERSION:-latest}
+    # Seed the config once, so Stash skips its setup wizard; Stash rewrites it later.
+    entrypoint: ["/bin/sh", "-c", "cp -n /seed/config.yml /root/.stash/config.yml; exec stash"]
+    ports:
+      - "127.0.0.1:9999:9999"
+    volumes:
+      - ./dev/stash/config.yml:/seed/config.yml:ro
+      - ./dev/.data/clips:/data:ro
+      - stash-config:/root/.stash
+      - stash-generated:/generated
+      - stash-cache:/cache
+      - stash-blobs:/blobs
+      # The recs plugin from this repo. Build its shim first: `just shim`.
+      - ../../plugins/recs:/root/.stash/plugins/recs:ro
+    environment:
+      # Where the plugin's shim finds the service running on the host (`just dev`).
+      RECS_URL: http://host.docker.internal:${RECS_PORT:-8000}
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9999/healthz >/dev/null 2>&1 || wget -qO- http://127.0.0.1:9999/ >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 60
+
+volumes:
+  pgdata:
+  stash-config:
+  stash-generated:
+  stash-cache:
+  stash-blobs:

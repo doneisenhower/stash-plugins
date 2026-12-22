@@ -1,0 +1,13 @@
+# Minimal Stash config for the local compose Stash. No login, no API key.
+stash:
+  - path: /data
+    excludeimage: true
+    excludevideo: false
+database: /root/.stash/stash-go.sqlite
+generated: /generated
+cache: /cache
+blobs_path: /blobs
+blobs_storage: FILESYSTEM
+plugins_path: /root/.stash/plugins
+host: 0.0.0.0
+port: 9999

@@ -1,0 +1,10 @@
+[package]
+name = "recs-shim"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+description = "Stash plugin backend for recs: forwards allowlisted operations to the recs service"
+
+[dependencies]
+serde_json = "1.0.157"
+ureq = { version = "3.6.0", default-features = false }

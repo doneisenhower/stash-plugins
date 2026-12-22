@@ -1,0 +1,83 @@
+name: recs
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/recs/**"
+      - "plugins/recs/**"
+      - ".github/workflows/recs.yml"
+  pull_request:
+    paths:
+      - "services/recs/**"
+      - "plugins/recs/**"
+      - ".github/workflows/recs.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+defaults:
+  run:
+    working-directory: services/recs
+
+jobs:
+  check:
+    name: fmt, clippy, test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: recs
+          POSTGRES_PASSWORD: recs
+          POSTGRES_DB: recs
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U recs" --health-interval 2s --health-timeout 3s --health-retries 30
+    env:
+      DATABASE_URL: postgres://recs:recs@localhost:5432/recs
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: services/recs
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked -- --include-ignored
+
+  image:
+    name: image${{ github.event_name != 'pull_request' && ' (build and push)' || ' (build)' }}
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/recs
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=short
+            type=ref,event=pr
+      - uses: docker/build-push-action@v6
+        with:
+          context: services/recs
+          platforms: linux/amd64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

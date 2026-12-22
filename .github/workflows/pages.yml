@@ -26,7 +26,16 @@ jobs:
           python-version: "3.14"
       - id: pages
         uses: actions/configure-pages@v5
-      - run: python scripts/build_index.py _site --site-url "${{ steps.pages.outputs.base_url }}"
+      # Plugins with a build step: their outputs are packaged through '# artifacts:'.
+      - name: Build the recs shim (static x86_64, runs on glibc and musl Stash)
+        run: |
+          mkdir -p plugins/recs/bin
+          docker run --rm -v "$PWD/services/recs":/src:ro -w /src -v "$PWD/plugins/recs/bin":/out \
+            -e CARGO_TARGET_DIR=/tmp/target rust:1-alpine sh -c \
+            'apk add -q --no-cache musl-dev && cargo build --release --locked -p recs-shim \
+             && install -m 0755 -o '"$(id -u)"' -g '"$(id -g)"' /tmp/target/release/recs-shim /out/recs-shim'
+          file plugins/recs/bin/recs-shim | grep -q static
+      - run: python scripts/build_index.py _site --require-artifacts --site-url "${{ steps.pages.outputs.base_url }}"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
