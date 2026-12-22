@@ -182,6 +182,9 @@ struct RelatedRequest {
     page: usize,
     #[serde(default)]
     explain: bool,
+    /// Leave VR scenes out (the plugin asks unless the browser is a headset).
+    #[serde(default)]
+    hide_vr: bool,
 }
 
 fn default_queue_len() -> usize {
@@ -204,7 +207,10 @@ async fn related(
         req.scene_id,
         req.limit.clamp(1, 500),
         req.page.clamp(1, 200),
-        req.explain,
+        crate::queues::RankOptions {
+            explain: req.explain,
+            hide_vr: req.hide_vr,
+        },
     )
     .await
     .map_err(queue_error)?;
@@ -225,6 +231,8 @@ struct HomeRequest {
     shelf: usize,
     #[serde(default)]
     explain: bool,
+    #[serde(default)]
+    hide_vr: bool,
 }
 
 fn default_feed_len() -> usize {
@@ -247,7 +255,10 @@ async fn home(
         req.limit.clamp(1, 500),
         req.page.clamp(1, 200),
         req.shelf.clamp(1, 50),
-        req.explain,
+        crate::queues::RankOptions {
+            explain: req.explain,
+            hide_vr: req.hide_vr,
+        },
     )
     .await
     .map_err(queue_error)?;

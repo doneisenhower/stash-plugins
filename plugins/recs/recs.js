@@ -44,6 +44,47 @@
     return out;
   }
 
+  // ------------------------------------------------------------------ settings and VR
+
+  /** This plugin's settings from Stash, read once. */
+  let settingsOnce = null;
+  function settings() {
+    if (!settingsOnce) {
+      settingsOnce = fetch(url("graphql"), {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: `{ configuration { plugins(include: ["${PLUGIN_ID}"]) } }` }),
+      })
+        .then((r) => r.json())
+        .then((d) => (d && d.data && d.data.configuration.plugins && d.data.configuration.plugins[PLUGIN_ID]) || {})
+        .catch(() => ({}));
+    }
+    return settingsOnce;
+  }
+
+  // Headset browsers. Phones and computers get VR scenes left out, unless the
+  // "Show VR scenes everywhere" setting is on.
+  const VR_BROWSER = /OculusBrowser|Quest|Pico|Wolvic|Firefox Reality|Vive|VRBrowser/i;
+  let hideVrOnce = null;
+  function hideVr() {
+    if (!hideVrOnce) {
+      hideVrOnce = (async () => {
+        const st = await settings();
+        if (st.showVrEverywhere === true || VR_BROWSER.test(navigator.userAgent)) return false;
+        // A computer with a headset runtime (PC VR) counts as a headset; phones never do.
+        const phone = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+        if (!phone && navigator.xr && navigator.xr.isSessionSupported) {
+          try {
+            if (await navigator.xr.isSessionSupported("immersive-vr")) return false;
+          } catch (e) { /* no WebXR: not a headset */ }
+        }
+        return true;
+      })();
+    }
+    return hideVrOnce;
+  }
+
   // ------------------------------------------------------------------ events
 
   // Batched: each call starts a process in the Stash container, so never one per card.
@@ -156,6 +197,8 @@
     const progress = item.resume_time && item.duration ? Math.min(100, (item.resume_time / item.duration) * 100) : 0;
     const people = [item.studio, ...(item.performers || [])].filter(Boolean).join(" · ");
     const b = item.breakdown;
+    const play = () => onPlay(item.position);
+    const hover = touch ? {} : { onMouseEnter: () => setPreview(true), onMouseLeave: () => setPreview(false) };
 
     return h("li", {
       className: "recs-card" + (item.is_explore ? " recs-explore" : ""),
@@ -163,48 +206,37 @@
       "data-queue-id": queueId,
       "data-position": item.position,
     },
-      h("button", {
+      h("button", Object.assign({
         type: "button",
-        className: "recs-card-main",
-        onClick: () => onPlay(item.position),
-        onMouseEnter: touch ? undefined : () => setPreview(true),
-        onMouseLeave: touch ? undefined : () => setPreview(false),
+        className: "recs-thumb",
+        onClick: play,
         "aria-label": `Play ${item.title || "scene"} and the scenes after it`,
-      },
-        h("span", { className: "recs-thumb" },
-          h("img", { src: url(`scene/${item.scene_id}/screenshot`), alt: "", loading: "lazy" }),
-          preview ? h("video", { src: url(`scene/${item.scene_id}/preview`), autoPlay: true, muted: true, loop: true, playsInline: true }) : null,
-          item.duration ? h("span", { className: "recs-duration" }, duration(item.duration)) : null,
-          progress ? h("span", { className: "recs-progress", style: { width: `${progress}%` } }) : null),
-        h("span", { className: "recs-meta" },
+      }, hover),
+        h("img", { src: url(`scene/${item.scene_id}/screenshot`), alt: "", loading: "lazy" }),
+        preview ? h("video", { src: url(`scene/${item.scene_id}/preview`), autoPlay: true, muted: true, loop: true, playsInline: true }) : null,
+        item.duration ? h("span", { className: "recs-duration" }, duration(item.duration)) : null,
+        progress ? h("span", { className: "recs-progress" }, h("span", { style: { width: `${progress}%` } })) : null),
+      h("div", { className: "recs-body" },
+        // The same action as the thumbnail, for a bigger target; screen readers use the thumbnail's.
+        h("button", Object.assign({ type: "button", className: "recs-meta", onClick: play, tabIndex: -1, "aria-hidden": "true" }, hover),
           h("span", { className: "recs-title" }, item.title || `Scene ${item.scene_id}`),
           people ? h("span", { className: "recs-people" }, people) : null,
-          item.reasons && item.reasons.length ? h("span", { className: "recs-reasons" }, item.reasons.join(" · ")) : null,
+          item.reasons && item.reasons.length
+            ? h("span", { className: "recs-reasons" }, item.reasons.slice(0, 2).map((r, k) => h("span", { key: k, className: "recs-chip" }, r)))
+            : null,
           b ? h("span", { className: "recs-debug" },
             `#${item.position + 1} · score ${b.relevance.toFixed(3)} · ` +
             b.terms.map(([k, v]) => `${k} ${v.toFixed(3)}`).join(" · ") +
-            ` · sim ${b.max_sim_to_picked.toFixed(2)}`) : null)),
-      onQueue
-        ? h("div", { className: "recs-side" },
+            ` · sim ${b.max_sim_to_picked.toFixed(2)}`) : null),
+        h("div", { className: "recs-card-actions" },
+          onQueue ? h("button", {
+            type: "button", className: "recs-icon-btn recs-add", onClick: () => onQueue(item),
+            "aria-label": "Add to queue", title: "Add to queue",
+          }, "+") : null,
           h("button", {
-            type: "button",
-            className: "recs-add",
-            onClick: () => onQueue(item),
-            "aria-label": "Add to queue",
-            title: "Add to queue",
-          }, "+"),
-          dislikeButton(item, onDislike))
-        : dislikeButton(item, onDislike));
-  }
-
-  function dislikeButton(item, onDislike) {
-    return h("button", {
-      type: "button",
-      className: "recs-dislike",
-      onClick: () => onDislike(item),
-      "aria-label": "Not interested",
-      title: "Not interested",
-    }, "✕");
+            type: "button", className: "recs-icon-btn recs-dislike", onClick: () => onDislike(item),
+            "aria-label": "Not interested", title: "Not interested",
+          }, "✕"))));
   }
 
   // ------------------------------------------------------------------ Stash's own queue
@@ -357,8 +389,8 @@
     return { queue, setQueue, error, more, loadingMore };
   }
 
-  /** A vertical list (Up next) or grid (For You) with infinite scroll and Play all. */
-  function QueueList({ load, emptyText, grid, extraAction, sceneId }) {
+  /** A list (Up next) or grid (For You) with infinite scroll, under a header with its actions. */
+  function QueueList({ load, emptyText, grid, title, sceneId }) {
     useEffect(placeAboveNavbar, []);
     const location = useLocation();
     const { queue, setQueue, error, more, loadingMore } = useQueue(load);
@@ -377,49 +409,65 @@
       return () => io.disconnect();
     }, [more]);
 
-    if (error && !queue) return h("div", { className: "recs-message recs-error" }, error);
-    if (!queue) return h("div", { className: "recs-message" }, "Finding scenes…");
-    if (!queue.items.length) return h("div", { className: "recs-message" }, emptyText);
+    const head = (actions, note) => h("div", { className: "recs-section-head" },
+      h("div", { className: "recs-section-titles" },
+        title ? h("h2", { className: "recs-section-title" }, title) : null,
+        note ? h("div", { className: "recs-section-note" }, note) : null),
+      actions ? h("div", { className: "recs-section-actions" }, actions) : null);
+
+    if (error && !queue) return h("div", null, head(), h("div", { className: "recs-message recs-error" }, error));
+    if (!queue) return h("div", null, head(), h(Skeleton, { grid }));
+    if (!queue.items.length) return h("div", null, head(), h("div", { className: "recs-message" }, emptyText));
 
     const onDislike = (item) => dislike(item, () => setQueue((q) => without(q, item)), () => setQueue((q) => withBack(q, item)));
     const visible = queue.items.filter((i) => !queued.has(i.scene_id));
     const hidden = queue.items.length - visible.length;
     const onQueue = canQueue ? (item) => enqueue(queue.queue_id, [item], sceneId) : null;
+    const actions = h(React.Fragment, null,
+      canQueue && visible.length
+        ? h("button", {
+          type: "button", className: "recs-pill recs-queue-all",
+          onClick: () => enqueue(queue.queue_id, visible, sceneId),
+          title: "Add these to the queue, after what's playing",
+        }, "+ Queue all")
+        : null,
+      h("button", {
+        type: "button", className: "recs-pill recs-pill-primary recs-play-all", disabled: starting,
+        onClick: () => play(queue.queue_id, visible.length ? visible[0].position : 0),
+        title: canQueue ? "Replace the queue with these" : "Play these in order",
+      }, starting ? "Starting…" : "▶︎ Play all"));
+    const note = hidden ? `${hidden === 1 ? "1 scene is" : `${hidden} scenes are`} already in the queue` : null;
     return h("div", { className: "recs-queue" },
-      hidden ? h("div", { className: "recs-note" }, `${hidden === 1 ? "1 scene is" : `${hidden} scenes are`} already in the queue.`) : null,
+      head(actions, note),
       h("ol", { className: "recs-list" + (grid ? " recs-grid" : "") },
         visible.map((item) => h(Card, {
           key: item.position, item, queueId: queue.queue_id,
           onPlay: (pos) => play(queue.queue_id, pos), onDislike, onQueue,
         }))),
       queue.next_offset != null ? h("div", { ref: sentinel, className: "recs-message" }, loadingMore ? "Loading…" : "") : null,
-      h("div", { className: "recs-actions" },
-        extraAction || null,
-        canQueue && visible.length
-          ? h("button", {
-            type: "button", className: "btn btn-secondary recs-queue-all",
-            onClick: () => enqueue(queue.queue_id, visible, sceneId),
-            title: "Add these to the queue, after what's playing",
-          }, "+ Queue all")
-          : null,
-        h("button", {
-          type: "button", className: "btn btn-primary recs-play-all", disabled: starting,
-          onClick: () => play(queue.queue_id, visible.length ? visible[0].position : 0),
-          title: "Replace the queue with these",
-        }, starting ? "Starting…" : "\u25B6\uFE0E Play all")),
       toast);
+  }
+
+  /** Placeholder cards while the first page loads, so the layout doesn't jump. */
+  function Skeleton({ grid, row }) {
+    const n = row ? 3 : grid ? 4 : 5;
+    return h("ol", { className: "recs-list recs-skeleton" + (grid ? " recs-grid" : "") + (row ? " recs-row" : ""), "aria-hidden": "true" },
+      Array.from({ length: n }, (_, k) => h("li", { key: k, className: "recs-card" },
+        h("span", { className: "recs-thumb" }),
+        h("div", { className: "recs-body" }, h("span", { className: "recs-meta" },
+          h("span", { className: "recs-bar recs-bar-wide" }), h("span", { className: "recs-bar" }))))));
   }
 
   // ------------------------------------------------------------------ scene page: "Up next"
 
   function UpNext({ scene }) {
     const load = useCallback(
-      () => op("related", { scene_id: Number(scene.id), limit: 100, page: PAGE, explain: debug() }),
+      () => hideVr().then((hide) => op("related", { scene_id: Number(scene.id), limit: 100, page: PAGE, explain: debug(), hide_vr: hide })),
       [scene.id],
     );
     return h("div", { className: "recs-up-next" },
       h(QueueList, {
-        load, sceneId: scene.id,
+        load, sceneId: scene.id, title: "Similar scenes",
         emptyText: "Nothing similar yet. Add tags, performers or a studio to this scene and it will find matches.",
       }));
   }
@@ -446,10 +494,20 @@
 
   function loadHome(force) {
     if (!force && cachedHome && Date.now() - cachedHome.at < HOME_TTL_MS) return Promise.resolve(cachedHome.home);
-    return op("home", { limit: 200, page: 40, shelf: PAGE, explain: debug() }).then((home) => {
-      cachedHome = { at: Date.now(), home };
-      return home;
-    });
+    return hideVr()
+      .then((hide) => op("home", { limit: 200, page: 24, shelf: 12, explain: debug(), hide_vr: hide }))
+      .then((home) => {
+        cachedHome = { at: Date.now(), home };
+        return home;
+      });
+  }
+
+  /** "Because you watched X": a small kicker line, then X. */
+  function shelfTitle(shelf) {
+    const m = shelf.surface === "because" && /^Because you watched (.+)$/.exec(shelf.title);
+    if (!m) return h("h2", { className: "recs-section-title" }, shelf.title);
+    return h("h2", { className: "recs-section-title" },
+      h("span", { className: "recs-kicker" }, "Because you watched"), m[1]);
   }
 
   /** One shelf: a row that scrolls sideways, with snap points. */
@@ -459,10 +517,11 @@
     useEffect(() => setQueue(shelf), [shelf]);
     if (!queue.items.length) return null;
     const onDislike = (item) => dislike(item, () => setQueue((q) => without(q, item)), () => setQueue((q) => withBack(q, item)));
-    return h("section", { className: "recs-shelf" },
-      h("div", { className: "recs-shelf-head" },
-        h("h2", { className: "recs-shelf-title" }, queue.title),
-        h("button", { type: "button", className: "btn btn-link recs-shelf-play", onClick: () => play(queue.queue_id, 0) }, "Play all")),
+    return h("section", { className: `recs-shelf recs-shelf-${queue.surface}` },
+      h("div", { className: "recs-section-head" },
+        h("div", { className: "recs-section-titles" }, shelfTitle(queue)),
+        h("div", { className: "recs-section-actions" },
+          h("button", { type: "button", className: "recs-pill", onClick: () => play(queue.queue_id, 0) }, "▶︎ Play all"))),
       h("ol", { className: "recs-list recs-row" },
         queue.items.map((item) => h(Card, {
           key: item.position, item, queueId: queue.queue_id,
@@ -471,7 +530,13 @@
       toast);
   }
 
+  function greeting() {
+    const hr = new Date().getHours();
+    return hr < 5 ? "Up late?" : hr < 12 ? "Good morning" : hr < 18 ? "Good afternoon" : "Good evening";
+  }
+
   function ForYou() {
+    useEffect(placeAboveNavbar, []);
     const [home, setHome] = useState(null);
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
@@ -487,31 +552,39 @@
     useEffect(() => { fetchHome(false); }, [fetchHome]);
 
     const refresh = () => {
-      window.scrollTo({ top: 0 });
+      window.scrollTo({ top: 0, behavior: "smooth" });
       fetchHome(true);
     };
     // The feed list takes its first page from the home response; the queue key makes
     // it start over after a refresh.
     const loadFeed = useCallback(() => Promise.resolve(home && home.feed), [home]);
-    const refreshButton = h("button", {
-      type: "button", className: "btn btn-secondary recs-refresh", disabled: busy, onClick: refresh,
-      "aria-label": "Refresh recommendations",
-    }, busy ? "…" : "↻︎ Refresh");
+
+    const header = h("header", { className: "recs-page-head" },
+      h("div", null,
+        h("div", { className: "recs-kicker" }, greeting()),
+        h("h1", { className: "recs-page-title" }, "For You")),
+      h("button", {
+        type: "button", className: "recs-icon-btn recs-refresh" + (busy ? " recs-spin" : ""), disabled: busy, onClick: refresh,
+        "aria-label": "Refresh recommendations", title: "New picks",
+      }, "↻︎"));
 
     let body;
     if (error && !home) body = h("div", { className: "recs-message recs-error" }, error);
-    else if (!home) body = h("div", { className: "recs-message" }, "Finding scenes…");
-    else {
+    else if (!home) {
+      body = h(React.Fragment, null,
+        h("section", { className: "recs-shelf" }, h(Skeleton, { row: true })),
+        h("section", { className: "recs-feed" }, h(Skeleton, { grid: true })));
+    } else {
       body = h(React.Fragment, null,
         home.shelves.map((s) => h(ShelfRow, { key: s.queue_id, shelf: s })),
         h("section", { className: "recs-feed" },
-          h("h2", { className: "recs-shelf-title" }, home.feed.title || "For You"),
           h(QueueList, {
-            key: home.feed.queue_id, load: loadFeed, grid: true, extraAction: refreshButton,
+            key: home.feed.queue_id, load: loadFeed, grid: true,
+            title: home.shelves.length ? "More for you" : "Picked for you",
             emptyText: "Nothing to recommend yet. Play a few scenes and come back.",
           })));
     }
-    return h("div", { className: "recs-page" }, body);
+    return h("div", { className: "recs-page" }, header, body);
   }
 
   api.register.route(HOME_PATH, ForYou);

@@ -274,6 +274,11 @@ Dislikes, fatigue and "ever seen" come from recs's own tables and are read **per
 ### Candidate rules
 - Exclude disliked scenes, scenes with no file, and anything played in the last 30 days.
 - "For You" is unplayed scenes only. Rewatches get their own shelf.
+- **VR scenes are left out unless the browser is a headset.** Requests carry `hide_vr`, and the plugin sets it unless the browser is a headset's (Quest, Pico, Wolvic…), a computer has a WebXR headset runtime, or the **Show VR scenes everywhere** setting is on. The one exception is Up next from a VR scene, where VR is the point. A scene is VR when any of these is true (`vr.rs`):
+  - a tag has "VR" as a word ("VR", "VR 180", "SLR VR") or says "virtual reality";
+  - the file name follows DeoVR / HereSphere conventions (`_180_sbs`, `_LR_180`, `_3dh`, `_mkx200`, `_fisheye190`…). A number alone ("Episode 180") doesn't count;
+  - the frame is a VR shape: 2:1 or square, at least 3840 wide.
+  The file checks run at sync, and only the yes/no answer (`scene.vr_file`) and the width are stored. File names never reach the database. VR scenes still count towards taste: the performers and tags you like in VR carry over.
 
 ### Selection
 1. Take the top 500 by score.
@@ -305,8 +310,8 @@ JSON over HTTP, internal only.
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/home` | Build shelves and the main feed |
-| `POST /v1/related` | `{scene_id, limit}` → a queue |
+| `POST /v1/home` | `{limit, page, shelf, explain, hide_vr}` → shelves and the main feed |
+| `POST /v1/related` | `{scene_id, limit, page, explain, hide_vr}` → a queue |
 | `GET /v1/queue/{id}?offset=&limit=` | Next page of an existing queue |
 | `POST /v1/play` | `{queue_id, position}` → `{url}` ready to navigate to, or `{url: null, message}` if nothing is playable |
 | `POST /v1/enqueue` | `{queue_id, positions, current}` → `{scene_ids, added, dropped}`: the whole Stash queue for the URL, `current` first, additions after, deduped and checked against Stash |
@@ -389,9 +394,10 @@ ui:
 M3 shipped the "Up next" tab (4). M4 adds the rest. Coming back to For You shows the same page for 10 minutes unless you press Refresh, so going back from a scene doesn't reshuffle it.
 
 1. **Nav item** "For You" → `/plugins/recs`
-2. **For You page:** shelves as horizontal rows, then the main grid with infinite scroll. Buttons for Refresh and Play all.
-3. **Card:** screenshot, preview video on hover, duration, title, studio, performers, reasons, and a dislike button that removes the card with an undo.
-4. **Scene page tab** "Up next": related scenes, fetched when the tab is first opened, plus Play all.
+2. **For You page:** a header (greeting, title, refresh), then shelves as horizontal rows, then the feed with infinite scroll. Every section has its actions (Play all) in its own header, so nothing floats over the content except the undo toast.
+3. **Card:** screenshot, preview video on hover (or while centred, on touch), duration pill, a progress track for partly watched scenes, title, studio and performers, reasons as chips ("Something different" gets its own colour), and ✕ (plus + on a scene page) beside the words, never over the picture. Dislike removes the card with an undo.
+4. **Scene page tab** "Up next": related scenes as compact rows under a "Similar scenes" header with + Queue all and Play all, fetched when the tab is first opened.
+5. **Loading:** placeholder cards in the final layout, so nothing jumps when results arrive.
 
 ### Playing with Stash's queue
 Up next works with whatever Stash queue is playing (section 4):
@@ -414,11 +420,11 @@ Use Stash's existing Bootstrap theme variables. Render titles as text, never as 
 ### Mobile and the installed app
 The reference device is a **Pixel 6a** in Chrome: a 412 × 915 CSS pixel viewport at a device pixel ratio of 2.625, installed with Chrome's "Install app" from Stash's own manifest. **[verified]** Stash v0.32.1 serves `manifest.json` with `display: standalone` and `start_url: /`; installing needs HTTPS, which this Stash already has.
 - **Opens to For You.** When `matchMedia("(display-mode: standalone)")` matches and the app launches at `/`, `recs.js` navigates to `/plugins/recs`. Stash's manifest is not touched.
-- **Mobile-first layout.** Design for 412 px first. Use one-column shelves that scroll sideways with snap points, and a two-column feed grid on phones. Respect `env(safe-area-inset-*)`.
+- **Mobile-first layout.** Design for 412 px first. Shelves scroll sideways with snap points and the next card peeking in. The feed is one big card per row on phones (two columns were too dense), two from 560 px, then as many 290 px columns as fit. Respect `env(safe-area-inset-*)`.
 - **Touch, not hover.** Tap targets are at least 48 × 48 px. Hover previews become a muted preview that plays while a card is centred in view on touch devices. Dislike is a visible button with an undo toast, not a gesture-only action.
-- **Thumb reach.** Play all and Refresh sit within thumb reach at the bottom of the screen on phones.
+- **No floating bars.** An earlier version pinned Play all and Refresh to the bottom of the screen for thumb reach, but the bar covered cards and headings. Actions now sit in section headers.
 - **Inputs** use 16 px text so mobile browsers do not zoom on focus.
-- **Stash's bottom navbar.** On phones Stash moves its navbar to the bottom. `recs.js` measures it and keeps Play all and toasts above it. Cards switch between rows and a grid by the pane's width (a container query), because on desktop the tab lives in a narrow sidebar.
+- **Stash's bottom navbar.** On phones Stash moves its navbar to the bottom. `recs.js` measures it and keeps toasts above it. Cards switch between rows and a grid by the pane's width (a container query), because on desktop the tab lives in a narrow sidebar.
 - **Fullscreen.** Stash's player has rotate-to-fullscreen bugs on Android (rotating back doesn't exit, the button locks landscape, and handlers stack up as a queue plays). They're fixed by a separate UI-only plugin, `plugins/mobile_fullscreen/`, because they aren't specific to recs.
 - **Playback** uses Stash's own player and queue (`/scenes/{id}?qs=…&autoplay=true&continue=true`). Check how Stash's scene page and queue behave on the phone in M3. If Stash's UI is what gets in the way, that is the trigger for the standalone PWA in section 12.
 - The `/debug` page is responsive too, with results first on a phone.
@@ -509,7 +515,7 @@ Every part must run and be inspectable on a workstation, without the cluster. De
 - `just fixture` scans the clips into the local Stash, creates tags (including a workflow tag), performers and studios, assigns them, leaves one scene bare, and records plays on some scenes. `just play <id>` records one more play, as Stash's player would, to check that the activity sync catches it. They run `dev/stash_fixture.py`, a standalone dev script that is not part of recs and refuses any URL that is not localhost. The recs binary itself never writes to Stash: its GraphQL client refuses any mutation or subscription.
 
 **Inspecting ranking from the CLI.** Every command accepts `--json`, `--now` and `--seed`.
-- `recs explain home` and `recs explain related <id>` print one row per item:
+- `recs explain home` and `recs explain related <id>` print one row per item (`--hide-vr` ranks as for a phone; `/debug/explain/…?hide_vr=1` likewise):
   - each score term: profile cosine, the best anchor and its contribution, fatigue, MMR penalty
   - the explore flag
   - the final position and the reasons

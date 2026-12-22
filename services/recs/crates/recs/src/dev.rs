@@ -97,6 +97,7 @@ pub async fn seed(pool: &PgPool, scenes: usize, seed: u64, force: bool) -> anyho
             activity,
             files: vec![StashFile {
                 basename: None,
+                width: None,
                 duration: Some(duration),
                 height: Some(
                     *[480, 720, 1080, 1080, 2160]

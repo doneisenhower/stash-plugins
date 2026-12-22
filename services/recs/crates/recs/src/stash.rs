@@ -32,7 +32,7 @@ pub struct Stash {
 /// Field set for full and metadata syncs (DESIGN.md section 5).
 const SCENE_FIELDS: &str = "id title date created_at updated_at rating100 o_counter play_count \
     play_duration resume_time last_played_at play_history o_history \
-    files { duration height basename } studio { id name } performers { id name } tags { id name }";
+    files { duration width height basename } studio { id name } performers { id name } tags { id name }";
 
 /// Field set for activity syncs: activity only.
 const ACTIVITY_FIELDS: &str = "id o_counter play_count play_duration resume_time last_played_at \
@@ -334,6 +334,8 @@ pub struct Activity {
 #[derive(Debug, Clone, Deserialize)]
 pub struct StashFile {
     pub duration: Option<f64>,
+    #[serde(default)]
+    pub width: Option<i32>,
     pub height: Option<i32>,
     #[serde(default)]
     pub basename: Option<String>,

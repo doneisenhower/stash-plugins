@@ -11,6 +11,7 @@ mod queues;
 mod ranker;
 mod stash;
 mod sync;
+mod vr;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
@@ -77,6 +78,9 @@ enum ExplainCmd {
         n: usize,
         #[arg(long)]
         json: bool,
+        /// Leave VR scenes out, as on a phone or computer.
+        #[arg(long)]
+        hide_vr: bool,
         /// Parameter override, key=value (repeatable), e.g. --set mmr_lambda=0.5.
         #[arg(long = "set")]
         set: Vec<String>,
@@ -90,6 +94,9 @@ enum ExplainCmd {
         k: usize,
         #[arg(long)]
         json: bool,
+        /// Leave VR scenes out, as on a phone or computer.
+        #[arg(long)]
+        hide_vr: bool,
         /// Parameter override, key=value (repeatable), e.g. --set explore_share=0.
         #[arg(long = "set")]
         set: Vec<String>,
@@ -202,26 +209,38 @@ async fn main() -> anyhow::Result<()> {
             let stats = sync::run(&pool, &stash(&cfg)?, &cfg, kind, opts).await?;
             println!("{}", serde_json::to_string_pretty(&stats)?);
         }
-        Cmd::Explain(ExplainCmd::Related { id, n, json, set }) => {
+        Cmd::Explain(ExplainCmd::Related {
+            id,
+            n,
+            json,
+            hide_vr,
+            set,
+        }) => {
             let pool = db::connect(cfg.database_url()?).await?;
             let params = ranker::Params::default().with_overrides(&set)?;
             let snap = features::Snapshot::load(&pool, &params, &cfg.excluded_tags).await?;
             let activity =
                 queues::load_activity(&pool, &params, time::OffsetDateTime::now_utc()).await?;
-            let report = inspect::related(&snap, &params, &activity, id, n)?;
+            let report = inspect::related(&snap, &params, &activity, id, n, hide_vr)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 print!("{}", inspect::print_related(&report));
             }
         }
-        Cmd::Explain(ExplainCmd::Home { n, k, json, set }) => {
+        Cmd::Explain(ExplainCmd::Home {
+            n,
+            k,
+            json,
+            hide_vr,
+            set,
+        }) => {
             let pool = db::connect(cfg.database_url()?).await?;
             let params = ranker::Params::default().with_overrides(&set)?;
             let snap = features::Snapshot::load(&pool, &params, &cfg.excluded_tags).await?;
             let activity =
                 queues::load_activity(&pool, &params, time::OffsetDateTime::now_utc()).await?;
-            let report = inspect::home(&snap, &params, &activity, n, k);
+            let report = inspect::home(&snap, &params, &activity, n, k, hide_vr);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {

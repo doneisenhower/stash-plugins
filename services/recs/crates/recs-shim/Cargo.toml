@@ -1,6 +1,6 @@
 [package]
 name = "recs-shim"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 publish.workspace = true
 description = "Stash plugin backend for recs: forwards allowlisted operations to the recs service"

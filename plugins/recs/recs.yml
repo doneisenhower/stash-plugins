@@ -1,8 +1,8 @@
 name: Recs
 # version-paths: services/recs/crates/recs-shim
 # artifacts: bin/recs-shim
-description: Personal recommendations from the recs service. Adds an "Up next" tab to scene pages that plays as a queue. Needs the recs service running (see services/recs in the source repo).
-version: 0.2.0
+description: Personal recommendations from the recs service. Adds a For You page and an "Up next" tab on scene pages. Needs the recs service running (see services/recs in the source repo).
+version: 0.3.0
 exec:
   - /bin/sh
   - "{pluginDir}/recs-shim.sh"
@@ -11,6 +11,11 @@ exec:
   - "http://recs:8000"
 interface: raw
 errLog: info
+settings:
+  showVrEverywhere:
+    displayName: Show VR scenes everywhere
+    description: VR scenes are left out of recommendations except in a VR headset's browser, or next to a VR scene. Turn this on to see them on phones and computers too
+    type: BOOLEAN
 ui:
   javascript:
     - recs.js

@@ -62,6 +62,7 @@ pub fn related(
     activity: &Activity,
     seed: i32,
     n: usize,
+    hide_vr: bool,
 ) -> Result<RelatedReport, RankError> {
     let ranker = ranker::current();
     let ctx = Context {
@@ -71,6 +72,7 @@ pub fn related(
         now: OffsetDateTime::now_utc(),
         seed: 0,
         explain: true,
+        hide_vr,
     };
     let ranked = ranker.related(&ctx, seed, n)?;
     let (_, seed_info) = snap.scene(seed).ok_or(RankError::UnknownScene(seed))?;
@@ -147,6 +149,7 @@ pub fn home(
     activity: &Activity,
     n: usize,
     k: usize,
+    hide_vr: bool,
 ) -> HomeReport {
     use crate::ranker::content_v1::{Taste, engagement};
     let ranker = ranker::current();
@@ -158,6 +161,7 @@ pub fn home(
         now,
         seed: 0,
         explain: true,
+        hide_vr,
     };
     let started = std::time::Instant::now();
     let shelves = ranker.shelves(&ctx, n.min(20));
