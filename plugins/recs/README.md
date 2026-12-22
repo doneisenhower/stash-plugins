@@ -7,9 +7,11 @@ Personal recommendations inside Stash:
 
 Every card says why it's there ("Like …", "With …", "Tagged …"), and **✕** removes it, with an undo.
 
+**VR scenes** are left out on phones and computers, and shown in a VR headset's browser (Quest, Pico, Wolvic…) or on a computer with a headset connected. Up next from a VR scene still shows VR. A scene counts as VR if it has a VR tag ("VR", "VR 180", "Virtual Reality"…), its file is named the DeoVR/HereSphere way (`_180_sbs`, `_3dh`, `_mkx200`…), or its picture is 2:1 or square at 4K and up. To see VR everywhere, turn on **Settings → Plugins → Recs → Show VR scenes everywhere**.
+
 The plugin is a thin shim. The [recs service](../../services/recs/) does the work: it mirrors your library, ranks scenes and remembers what you've seen. The service only ever reads from Stash.
 
-Built mobile first: it's tested at Pixel 6a size with Stash installed as an app. Cards play a muted preview when they cross the middle of the screen, every button is at least 48 px, and Play all stays in thumb reach.
+Built mobile first: it's tested at Pixel 6a size with Stash installed as an app. On phones the For You feed shows one big card per row. Cards play a muted preview when they cross the middle of the screen, buttons are at least 44 px, and nothing floats over the content except the undo toast.
 
 ## Install
 

@@ -68,6 +68,15 @@ impl From<sqlx::Error> for QueueError {
     }
 }
 
+/// How a queue is ranked, beyond its size.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RankOptions {
+    /// Keep each item's score breakdown.
+    pub explain: bool,
+    /// Leave VR scenes out (the browser isn't a headset).
+    pub hide_vr: bool,
+}
+
 /// Ranks related scenes for `seed`, stores them as a queue, and returns the first page.
 pub async fn create_related(
     pool: &PgPool,
@@ -76,7 +85,7 @@ pub async fn create_related(
     seed_scene: i32,
     limit: usize,
     page: usize,
-    explain: bool,
+    opts: RankOptions,
 ) -> Result<QueuePage, QueueError> {
     let ranker = ranker::current();
     let now = OffsetDateTime::now_utc();
@@ -88,7 +97,8 @@ pub async fn create_related(
         activity: &activity,
         now,
         seed,
-        explain,
+        explain: opts.explain,
+        hide_vr: opts.hide_vr,
     };
     let ranked = ranker.related(&ctx, seed_scene, limit)?;
     let id = store(
@@ -155,7 +165,7 @@ pub async fn create_home(
     feed_len: usize,
     feed_page: usize,
     shelf_len: usize,
-    explain: bool,
+    opts: RankOptions,
 ) -> Result<Home, QueueError> {
     let ranker = ranker::current();
     let now = OffsetDateTime::now_utc();
@@ -167,7 +177,8 @@ pub async fn create_home(
         activity: &activity,
         now,
         seed,
-        explain,
+        explain: opts.explain,
+        hide_vr: opts.hide_vr,
     };
     let started = std::time::Instant::now();
     let shelves = ranker.shelves(&ctx, shelf_len);
@@ -637,9 +648,20 @@ mod db_tests {
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn queue_pages_are_stable_and_complete(pool: PgPool) {
         let snap = library();
-        let first = create_related(&pool, &snap, &Params::default(), 1, 50, 2, true)
-            .await
-            .unwrap();
+        let first = create_related(
+            &pool,
+            &snap,
+            &Params::default(),
+            1,
+            50,
+            2,
+            RankOptions {
+                explain: true,
+                hide_vr: false,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(first.total, 5);
         assert_eq!(first.items.len(), 2);
         assert!(first.items[0].breakdown.is_some());
@@ -672,9 +694,20 @@ mod db_tests {
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn play_skips_deleted_scenes_and_records_the_click(pool: PgPool) {
         let snap = library();
-        let q = create_related(&pool, &snap, &Params::default(), 1, 50, 10, false)
-            .await
-            .unwrap();
+        let q = create_related(
+            &pool,
+            &snap,
+            &Params::default(),
+            1,
+            50,
+            10,
+            RankOptions {
+                explain: false,
+                hide_vr: false,
+            },
+        )
+        .await
+        .unwrap();
         // Scene at position 1 disappears from the mirror.
         let gone = q.items[1].scene_id;
         let mut smaller = library();
@@ -707,9 +740,20 @@ mod db_tests {
         let r = snap.row_of[&2];
         snap.scenes[r].resume_time = 300.0;
         snap.scenes[r].last_played_at = Some(now);
-        let home = create_home(&pool, &snap, &Params::default(), 50, 3, 10, true)
-            .await
-            .unwrap();
+        let home = create_home(
+            &pool,
+            &snap,
+            &Params::default(),
+            50,
+            3,
+            10,
+            RankOptions {
+                explain: true,
+                hide_vr: false,
+            },
+        )
+        .await
+        .unwrap();
         let surfaces: Vec<&str> = home
             .shelves
             .iter()
@@ -740,9 +784,20 @@ mod db_tests {
         let snap = library();
         let p = Params::default();
         for _ in 0..3 {
-            let q = create_related(&pool, &snap, &p, 1, 50, 10, false)
-                .await
-                .unwrap();
+            let q = create_related(
+                &pool,
+                &snap,
+                &p,
+                1,
+                50,
+                10,
+                RankOptions {
+                    explain: false,
+                    hide_vr: false,
+                },
+            )
+            .await
+            .unwrap();
             let pos = q.items.iter().find(|i| i.scene_id == 3).unwrap().position;
             record_events(
                 &pool,
@@ -754,9 +809,20 @@ mod db_tests {
             .await
             .unwrap();
         }
-        let q = create_related(&pool, &snap, &p, 1, 50, 10, false)
-            .await
-            .unwrap();
+        let q = create_related(
+            &pool,
+            &snap,
+            &p,
+            1,
+            50,
+            10,
+            RankOptions {
+                explain: false,
+                hide_vr: false,
+            },
+        )
+        .await
+        .unwrap();
         let pos = q.items.iter().find(|i| i.scene_id == 4).unwrap().position;
         record_events(
             &pool,
@@ -791,9 +857,20 @@ mod db_tests {
                 .is_empty()
         );
         // The dislike applies to the very next ranking, without a snapshot rebuild.
-        let q = create_related(&pool, &snap, &p, 1, 50, 10, false)
-            .await
-            .unwrap();
+        let q = create_related(
+            &pool,
+            &snap,
+            &p,
+            1,
+            50,
+            10,
+            RankOptions {
+                explain: false,
+                hide_vr: false,
+            },
+        )
+        .await
+        .unwrap();
         assert!(q.items.iter().all(|i| i.scene_id != 5));
     }
 
@@ -801,9 +878,20 @@ mod db_tests {
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn enqueue_appends_checks_and_counts_as_a_click(pool: PgPool) {
         let snap = library();
-        let q = create_related(&pool, &snap, &Params::default(), 1, 50, 10, false)
-            .await
-            .unwrap();
+        let q = create_related(
+            &pool,
+            &snap,
+            &Params::default(),
+            1,
+            50,
+            10,
+            RankOptions {
+                explain: false,
+                hide_vr: false,
+            },
+        )
+        .await
+        .unwrap();
         let picks: Vec<i32> = q.items.iter().take(2).map(|i| i.scene_id).collect();
         let positions: Vec<i32> = q.items.iter().take(2).map(|i| i.position).collect();
         // Playing 1 with a queue that holds a scene deleted since (99) and one of the picks.
@@ -840,9 +928,20 @@ mod db_tests {
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn events_are_idempotent(pool: PgPool) {
         let snap = library();
-        let q = create_related(&pool, &snap, &Params::default(), 1, 50, 10, false)
-            .await
-            .unwrap();
+        let q = create_related(
+            &pool,
+            &snap,
+            &Params::default(),
+            1,
+            50,
+            10,
+            RankOptions {
+                explain: false,
+                hide_vr: false,
+            },
+        )
+        .await
+        .unwrap();
         let seen = Event::Seen {
             queue_id: q.queue_id,
             position: 0,

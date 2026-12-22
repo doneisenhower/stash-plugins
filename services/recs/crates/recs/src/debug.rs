@@ -34,10 +34,11 @@ pub async fn page() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], PAGE)
 }
 
-/// Query string: `n=20&k=10&set=key=value&set=...`.
+/// Query string: `n=20&k=10&hide_vr=1&set=key=value&set=...`.
 struct Query {
     n: usize,
     k: usize,
+    hide_vr: bool,
     set: Vec<String>,
 }
 
@@ -45,6 +46,7 @@ fn parse_query(raw: Option<String>) -> Result<Query, ApiError> {
     let mut q = Query {
         n: 20,
         k: 10,
+        hide_vr: false,
         set: Vec::new(),
     };
     for (key, val) in url::form_urlencoded::parse(raw.unwrap_or_default().as_bytes()) {
@@ -52,6 +54,7 @@ fn parse_query(raw: Option<String>) -> Result<Query, ApiError> {
         match key.as_ref() {
             "n" => q.n = val.parse().map_err(|_| bad())?,
             "k" => q.k = val.parse().map_err(|_| bad())?,
+            "hide_vr" => q.hide_vr = matches!(val.as_ref(), "1" | "true" | "on"),
             "set" if !val.is_empty() => q.set.push(val.into_owned()),
             _ => {}
         }
@@ -96,7 +99,8 @@ async fn explain_related(
     let (snap, params) = snapshot_for(&s, &q.set).await?;
     let activity =
         crate::queues::load_activity(&s.pool, &params, time::OffsetDateTime::now_utc()).await?;
-    let report = inspect::related(&snap, &params, &activity, id, q.n).map_err(rank_error)?;
+    let report =
+        inspect::related(&snap, &params, &activity, id, q.n, q.hide_vr).map_err(rank_error)?;
     Ok(Json(
         serde_json::to_value(report).map_err(anyhow::Error::from)?,
     ))
@@ -110,7 +114,7 @@ async fn explain_home(
     let (snap, params) = snapshot_for(&s, &q.set).await?;
     let activity =
         crate::queues::load_activity(&s.pool, &params, time::OffsetDateTime::now_utc()).await?;
-    let report = inspect::home(&snap, &params, &activity, q.n, q.k);
+    let report = inspect::home(&snap, &params, &activity, q.n, q.k, q.hide_vr);
     Ok(Json(
         serde_json::to_value(report).map_err(anyhow::Error::from)?,
     ))

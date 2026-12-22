@@ -28,7 +28,7 @@ impl Ranker for ContentV1 {
         let snap = ctx.snap;
         let p = ctx.params;
         let playable = |r: usize| {
-            snap.scenes[r].has_file() && !ctx.activity.disliked.contains(&snap.scenes[r].id)
+            ctx.shows(&snap.scenes[r]) && !ctx.activity.disliked.contains(&snap.scenes[r].id)
         };
         let mut eligible: Vec<usize> = (0..snap.scenes.len())
             .filter(|&r| playable(r) && is_unplayed(&snap.scenes[r]))
@@ -197,6 +197,8 @@ fn related_inner(
     let profile_cos = taste
         .has_profile()
         .then(|| snap.scores_against(&taste.profile));
+    // Related to a VR scene, VR is what's wanted even when it's otherwise hidden.
+    let shows = |s: &SceneInfo| s.has_file() && !(ctx.hide_vr && s.vr && !snap.scenes[seed_row].vr);
     let seed_dense = snap.dense(seed_row);
     let seed_cos = snap.scores_against(&seed_dense);
 
@@ -205,7 +207,7 @@ fn related_inner(
         let s = &snap.scenes[row];
         if row == seed_row
             || sc <= 0.0
-            || !s.has_file()
+            || !shows(s)
             || ctx.activity.disliked.contains(&s.id)
             || (unplayed_only && !is_unplayed(s))
         {
@@ -360,7 +362,8 @@ fn continue_watching(ctx: &Context, n: usize) -> Vec<Ranked> {
                 return false;
             };
             let share = s.resume_time / d;
-            s.resume_time > p.continue_min_resume_secs
+            ctx.shows(s)
+                && s.resume_time > p.continue_min_resume_secs
                 && share >= p.continue_min_share
                 && share <= p.continue_max_share
                 && !ctx.activity.disliked.contains(&s.id)
@@ -392,6 +395,7 @@ fn because(ctx: &Context, n: usize) -> Option<Shelf> {
         .enumerate()
         .filter(|(row, s)| {
             s.last_played_at.is_some()
+                && ctx.shows(s)
                 && snap.row(*row).nnz() > 0
                 && engagement(
                     s,
@@ -424,7 +428,7 @@ fn watch_again(ctx: &Context, n: usize) -> Vec<Ranked> {
         .scenes
         .iter()
         .enumerate()
-        .filter(|(_, s)| s.has_file() && s.last_played_at.is_some_and(|t| t < cutoff))
+        .filter(|(_, s)| ctx.shows(s) && s.last_played_at.is_some_and(|t| t < cutoff))
         .filter(|(_, s)| !ctx.activity.disliked.contains(&s.id))
         .map(|(row, s)| (row, engagement(s, false, ctx.now, p)))
         .filter(|&(_, w)| w > 0.0)
@@ -658,6 +662,7 @@ mod tests {
             now: now(),
             seed: 1,
             explain: true,
+            hide_vr: false,
         }
     }
 
@@ -971,6 +976,57 @@ mod tests {
         assert!(got[1].is_explore);
         let again = ContentV1.home(&ctx(&s, &p, &a), 6);
         assert_eq!(ids(&again), ids(&got), "same seed, same list");
+    }
+
+    #[test]
+    fn vr_scenes_are_left_out_when_asked_except_next_to_vr() {
+        let mut s = two_tastes();
+        played(&mut s, 1, 1, 1.0, 1, 2);
+        played(&mut s, 11, 3, 1.0, 2, 120);
+        let r = s.row_of[&13];
+        s.scenes[r].resume_time = 300.0;
+        s.scenes[r].last_played_at = Some(now() - time::Duration::days(1));
+        // Every scene but the seed of "because" and the 11 it rhymes with is VR: 2..=10, 12.., 13.
+        let vr: Vec<i32> = s
+            .scenes
+            .iter()
+            .map(|x| x.id)
+            .filter(|&id| id % 2 == 0 || id == 13)
+            .collect();
+        for &id in &vr {
+            let r = s.row_of[&id];
+            s.scenes[r].vr = true;
+        }
+        let (p, a) = (Params::default(), Activity::default());
+        let shown = ContentV1.home(&ctx(&s, &p, &a), 30);
+        assert!(
+            ids(&shown).iter().any(|id| vr.contains(id)),
+            "shown by default"
+        );
+
+        let hide = Context {
+            hide_vr: true,
+            ..ctx(&s, &p, &a)
+        };
+        let feed = ids(&ContentV1.home(&hide, 30));
+        assert!(
+            !feed.is_empty() && feed.iter().all(|id| !vr.contains(id)),
+            "{feed:?}"
+        );
+        for shelf in ContentV1.shelves(&hide, 10) {
+            let got = ids(&shelf.items);
+            assert!(
+                got.iter().all(|id| !vr.contains(id)),
+                "{}: {got:?}",
+                shelf.surface
+            );
+            assert_ne!(shelf.surface, "continue", "the only resumable scene is VR");
+        }
+        let related = ids(&ContentV1.related(&hide, 1, 20).unwrap());
+        assert!(related.iter().all(|id| !vr.contains(id)), "{related:?}");
+        // Up next from a VR scene: VR is the point.
+        let from_vr = ids(&ContentV1.related(&hide, 2, 20).unwrap());
+        assert!(from_vr.iter().any(|id| vr.contains(id)), "{from_vr:?}");
     }
 
     #[test]

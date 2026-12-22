@@ -1,10 +1,24 @@
 /* recs: mobile first (Pixel 6a, 412 px wide), then wider screens.
-   Uses Stash's Bootstrap theme; colours come from its variables where it has them. */
+   Sits on Stash's dark Bootstrap theme and takes its accent from it. Nothing floats over
+   the content except the short-lived undo toast. */
 
-.recs-up-next {
-  /* Room for the Play all bar on phones. */
-  padding: 0.5rem 0 calc(5rem + env(safe-area-inset-bottom));
+:root {
+  --recs-radius: 12px;
+  --recs-radius-sm: 8px;
+  --recs-surface: rgba(255, 255, 255, 0.045);
+  --recs-surface-hover: rgba(255, 255, 255, 0.08);
+  --recs-line: rgba(255, 255, 255, 0.08);
+  --recs-muted: rgba(255, 255, 255, 0.62);
+  --recs-faint: rgba(255, 255, 255, 0.42);
+  --recs-accent: var(--primary, #137cbd);
+  --recs-chip-bg: rgba(72, 175, 240, 0.14);
+  --recs-chip-fg: #8fcdf6;
+  --recs-explore-bg: rgba(178, 132, 255, 0.16);
+  --recs-explore-fg: #cdb2ff;
+  --recs-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
 }
+
+/* ---------------------------------------------------------------- shared pieces */
 
 .recs-list {
   list-style: none;
@@ -18,40 +32,29 @@
 .recs-card {
   position: relative;
   display: flex;
-  align-items: stretch;
-  background: var(--card-bg, rgba(255, 255, 255, 0.04));
-  border-radius: 0.5rem;
-  overflow: hidden;
-}
-
-.recs-card.recs-explore {
-  outline: 1px dashed rgba(255, 255, 255, 0.2);
-}
-
-.recs-card-main {
-  display: flex;
-  flex: 1;
   min-width: 0;
-  gap: 0.75rem;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  text-align: left;
-  cursor: pointer;
-  min-height: 48px;
+  border-radius: var(--recs-radius);
+  background: var(--recs-surface);
+  overflow: hidden;
+  transition: background 0.15s, transform 0.15s;
 }
 
-.recs-card-main:focus-visible {
-  outline: 2px solid var(--primary, #137cbd);
-  outline-offset: -2px;
+@media (hover: hover) {
+  .recs-card:hover {
+    background: var(--recs-surface-hover);
+  }
 }
 
 .recs-thumb {
   position: relative;
-  flex: 0 0 44%;
+  display: block;
+  flex: none;
   aspect-ratio: 16 / 9;
-  background: #000;
+  padding: 0;
+  border: 0;
+  background: #0b0f12;
+  cursor: pointer;
+  overflow: hidden;
 }
 
 .recs-thumb img,
@@ -63,36 +66,67 @@
   object-fit: cover;
 }
 
-.recs-duration {
-  position: absolute;
-  right: 0.25rem;
-  bottom: 0.3rem;
-  padding: 0 0.3rem;
-  border-radius: 0.2rem;
-  background: rgba(0, 0, 0, 0.75);
-  font-size: 0.75rem;
-  font-variant-numeric: tabular-nums;
+.recs-thumb:focus-visible,
+.recs-icon-btn:focus-visible,
+.recs-pill:focus-visible {
+  outline: 2px solid var(--recs-accent);
+  outline-offset: 2px;
 }
 
+.recs-duration {
+  position: absolute;
+  right: 0.4rem;
+  bottom: 0.4rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+/* How far in you are, as a track along the bottom of the picture. */
 .recs-progress {
   position: absolute;
   left: 0;
+  right: 0;
   bottom: 0;
-  height: 3px;
-  background: var(--danger, #db3737);
+  height: 4px;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+.recs-progress > span {
+  display: block;
+  height: 100%;
+  background: var(--danger, #e5484d);
+}
+
+.recs-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
 }
 
 .recs-meta {
   display: flex;
+  flex: 1;
   flex-direction: column;
-  gap: 0.15rem;
+  gap: 0.2rem;
   min-width: 0;
-  padding: 0.4rem 0;
+  padding: 0.6rem 0.25rem 0.7rem 0.75rem;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
 }
 
 .recs-title {
+  font-size: 0.95rem;
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 1.3;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -100,166 +134,290 @@
   overflow-wrap: anywhere;
 }
 
-.recs-people,
-.recs-reasons,
-.recs-debug {
+.recs-people {
+  color: var(--recs-muted);
   font-size: 0.8rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.recs-people {
-  opacity: 0.75;
+.recs-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-top: 0.25rem;
+  max-height: 1.45rem; /* one line of chips; the rest wrap out of sight */
+  overflow: hidden;
 }
 
-.recs-reasons {
-  color: var(--success, #3dcc91);
+.recs-chip {
+  max-width: 100%;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: var(--recs-chip-bg);
+  color: var(--recs-chip-fg);
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.25rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recs-explore .recs-chip {
+  background: var(--recs-explore-bg);
+  color: var(--recs-explore-fg);
+}
+
+.recs-explore .recs-chip::before {
+  content: "✦ ";
 }
 
 .recs-debug {
+  margin-top: 0.2rem;
+  color: var(--recs-faint);
   font-family: ui-monospace, monospace;
-  font-size: 0.7rem;
-  white-space: normal;
-  opacity: 0.8;
+  font-size: 0.68rem;
+  overflow-wrap: anywhere;
 }
 
-/* 48 px tap target. */
-.recs-dislike {
-  flex: 0 0 48px;
-  border: 0;
-  background: none;
-  color: inherit;
-  opacity: 0.55;
-  font-size: 1rem;
-  cursor: pointer;
-}
-
-.recs-dislike:hover,
-.recs-dislike:focus-visible {
-  opacity: 1;
-}
-
-/* Play all: in thumb reach at the bottom on phones. */
-.recs-actions {
-  position: fixed;
-  left: 0;
-  right: 0;
-  bottom: var(--recs-bottom, 0px);
-  z-index: 1030;
+/* ✕ and +: quiet until needed, with a 44 px target. */
+.recs-card-actions {
   display: flex;
-  justify-content: center;
-  /* Stash's bottom navbar already clears the gesture bar when it is there. */
-  padding: 0.6rem 1rem 0.6rem;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0));
-  pointer-events: none;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.2rem 0.15rem;
 }
 
-.recs-play-all {
-  pointer-events: auto;
-  min-height: 48px;
-  min-width: 60%;
-  border-radius: 999px;
+.recs-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--recs-faint);
+  font-size: 0.95rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.recs-icon-btn:hover,
+.recs-icon-btn:active {
+  background: var(--recs-surface-hover);
+  color: #fff;
+}
+
+.recs-add {
+  color: var(--recs-chip-fg);
+  font-size: 1.4rem;
+}
+
+/* Section header: title on the left, actions on the right. */
+.recs-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.recs-section-titles {
+  min-width: 0;
+}
+
+.recs-section-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recs-section-note {
+  margin-top: 0.1rem;
+  color: var(--recs-muted);
+  font-size: 0.8rem;
+}
+
+.recs-kicker {
+  display: block;
+  color: var(--recs-muted);
+  font-size: 0.72rem;
   font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.recs-section-actions {
+  display: flex;
+  flex: none;
+  gap: 0.5rem;
+}
+
+.recs-pill {
+  min-height: 40px;
+  padding: 0 1rem;
+  border: 1px solid var(--recs-line);
+  border-radius: 999px;
+  background: var(--recs-surface);
+  color: inherit;
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, filter 0.15s;
+}
+
+.recs-pill:hover {
+  background: var(--recs-surface-hover);
+}
+
+.recs-pill-primary {
+  border-color: transparent;
+  background: var(--recs-accent);
+  color: #fff;
+}
+
+.recs-pill-primary:hover {
+  background: var(--recs-accent);
+  filter: brightness(1.12);
+}
+
+.recs-pill:disabled {
+  opacity: 0.6;
 }
 
 .recs-toast {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--recs-bottom, 0px) + 5rem);
+  bottom: calc(var(--recs-bottom, 0px) + 1rem + env(safe-area-inset-bottom));
   z-index: 1040;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
   gap: 1rem;
+  width: max-content;
   max-width: calc(100vw - 2rem);
-  padding: 0.6rem 1rem;
-  border-radius: 0.5rem;
-  background: #30404d;
+  padding: 0.55rem 0.6rem 0.55rem 1rem;
+  border-radius: var(--recs-radius);
+  background: #2f3d48;
   color: #fff;
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  box-shadow: var(--recs-shadow);
+  animation: recs-rise 0.18s ease-out;
 }
 
 .recs-toast button {
   min-height: 40px;
+  padding: 0 0.6rem;
   border: 0;
+  border-radius: var(--recs-radius-sm);
   background: none;
-  color: var(--primary, #48aff0);
-  font-weight: 600;
-  text-transform: uppercase;
+  color: var(--recs-chip-fg);
+  font-weight: 700;
+}
+
+@keyframes recs-rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 0.5rem);
+  }
 }
 
 .recs-message {
   padding: 1rem 0;
-  opacity: 0.75;
+  color: var(--recs-muted);
 }
 
 .recs-error {
-  color: var(--danger, #db3737);
-  opacity: 1;
+  color: var(--danger, #e5484d);
 }
 
-/* Wider screens: Play all back in the flow, above the list. */
-@media (min-width: 768px) {
-  .recs-up-next {
-    padding-bottom: 1rem;
-  }
+/* Loading placeholders. */
+.recs-skeleton .recs-thumb,
+.recs-skeleton .recs-bar {
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.05));
+  background-size: 200% 100%;
+  animation: recs-shimmer 1.2s linear infinite;
+}
 
-  .recs-queue {
-    display: flex;
-    flex-direction: column;
-  }
+.recs-bar {
+  display: block;
+  width: 45%;
+  height: 0.7rem;
+  border-radius: 999px;
+}
 
-  .recs-actions {
-    position: static;
-    order: -1;
-    justify-content: flex-start;
-    padding: 0 0 0.75rem;
-    background: none;
-  }
+.recs-bar-wide {
+  width: 80%;
+  height: 0.9rem;
+}
 
-  .recs-play-all {
-    min-width: 0;
-    padding-left: 1.25rem;
-    padding-right: 1.25rem;
+@keyframes recs-shimmer {
+  to {
+    background-position: -200% 0;
   }
 }
 
-/* Cards follow the pane, not the screen: Stash's desktop sidebar is narrow, so it keeps
-   the compact rows; a wide pane (scene page in a wide layout) gets a grid. */
+@media (prefers-reduced-motion: reduce) {
+  .recs-skeleton .recs-thumb,
+  .recs-skeleton .recs-bar,
+  .recs-toast,
+  .recs-spin {
+    animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------- Up next (scene page)
+   Compact rows: picture on the left, words in the middle, ✕ and + on the right. */
+
 .recs-up-next {
   container-type: inline-size;
+  padding: 0.75rem 0 calc(1.5rem + env(safe-area-inset-bottom));
 }
 
+.recs-up-next .recs-thumb {
+  width: 42%;
+  max-width: 220px;
+}
+
+.recs-up-next .recs-meta {
+  padding-top: 0.5rem;
+  padding-bottom: 0.5rem;
+}
+
+.recs-up-next .recs-reasons {
+  margin-top: 0.15rem;
+}
+
+/* A wide pane (scene page in a wide layout) gets a grid of vertical cards. */
 @container (min-width: 640px) {
   .recs-up-next .recs-list {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+    gap: 1rem;
   }
 
-  .recs-up-next .recs-card-main {
+  .recs-up-next .recs-card {
     flex-direction: column;
-    gap: 0.4rem;
   }
 
   .recs-up-next .recs-thumb {
-    flex: none;
     width: 100%;
+    max-width: none;
   }
 
-  .recs-up-next .recs-meta {
-    padding: 0 0.6rem 0.6rem;
-  }
-
-  .recs-up-next .recs-dislike {
-    position: absolute;
-    top: 0.25rem;
-    right: 0.25rem;
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    background: rgba(0, 0, 0, 0.6);
-    opacity: 0.85;
+  .recs-up-next .recs-card-actions {
+    flex-direction: row;
+    align-items: flex-start;
   }
 }
 
@@ -269,77 +427,85 @@
   container-type: inline-size;
   max-width: 1600px;
   margin: 0 auto;
-  padding: 0.75rem 0.75rem calc(5.5rem + env(safe-area-inset-bottom));
+  padding: 0.5rem 1rem calc(2rem + env(safe-area-inset-bottom));
+}
+
+.recs-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin: 0.75rem 0 1.5rem;
+}
+
+.recs-page-title {
+  margin: 0.1rem 0 0;
+  font-size: 1.9rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  background: linear-gradient(90deg, #fff, var(--recs-chip-fg));
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.recs-refresh {
+  flex: none;
+  border: 1px solid var(--recs-line);
+  background: var(--recs-surface);
+  color: #fff;
+  font-size: 1.3rem;
+}
+
+.recs-spin {
+  animation: recs-turn 0.9s linear infinite;
+}
+
+@keyframes recs-turn {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .recs-shelf,
 .recs-feed {
-  margin-bottom: 1.25rem;
+  margin-bottom: 2.25rem;
 }
 
-.recs-shelf-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 1rem;
-}
-
-.recs-shelf-title {
-  font-size: 1.1rem;
-  font-weight: 600;
-  margin: 0 0 0.5rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.recs-shelf-play {
-  flex: none;
-  min-height: 44px;
-  padding: 0 0.25rem;
-}
-
-/* Vertical cards: shelves and the feed grid. */
-.recs-row .recs-card-main,
-.recs-grid .recs-card-main {
+/* Vertical cards: shelves and the feed. Picture on top, words below, ✕ beside them. */
+.recs-row .recs-card,
+.recs-grid .recs-card {
   flex-direction: column;
-  gap: 0.35rem;
 }
 
 .recs-row .recs-thumb,
 .recs-grid .recs-thumb {
-  flex: none;
   width: 100%;
 }
 
 .recs-row .recs-meta,
 .recs-grid .recs-meta {
-  padding: 0 0.5rem 0.5rem;
+  padding: 0.65rem 0 0.8rem 0.85rem;
 }
 
-.recs-row .recs-dislike,
-.recs-grid .recs-dislike {
-  position: absolute;
-  top: 0.15rem;
-  right: 0.15rem;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.6);
-  color: #fff;
-  opacity: 0.9;
+.recs-row .recs-card-actions,
+.recs-grid .recs-card-actions {
+  padding-top: 0.3rem;
 }
 
-/* Shelves: one row that scrolls sideways, snapping card by card. */
+/* Shelves: one row that scrolls sideways, card by card, with the next one peeking in. */
 .recs-list.recs-row {
   flex-direction: row;
+  gap: 0.75rem;
+  margin: 0 -1rem;
+  padding: 0 1rem 0.25rem;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
-  scroll-padding-left: 0;
+  scroll-padding-left: 1rem;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  padding-bottom: 0.25rem;
 }
 
 .recs-list.recs-row::-webkit-scrollbar {
@@ -347,107 +513,63 @@
 }
 
 .recs-row .recs-card {
-  flex: 0 0 72%;
+  flex: 0 0 78%;
   scroll-snap-align: start;
 }
 
-/* Feed: two columns on phones, more as the page widens. */
-.recs-list.recs-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.6rem;
+/* Shelf cards stay light: the title, who's in it, and one reason. */
+.recs-row .recs-chip + .recs-chip {
+  display: none;
 }
 
-.recs-grid .recs-people,
-.recs-grid .recs-reasons {
-  font-size: 0.75rem;
+/* The feed: one big card per row on phones, more columns as the page widens. */
+.recs-list.recs-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.1rem;
 }
 
 .recs-grid .recs-title {
-  font-size: 0.9rem;
+  font-size: 1rem;
 }
 
-.recs-refresh {
-  pointer-events: auto;
-  min-height: 48px;
-  border-radius: 999px;
-  margin-right: 0.5rem;
-  padding: 0 1rem;
-}
-
-@container (min-width: 600px) {
+@container (min-width: 560px) {
   .recs-row .recs-card {
-    flex-basis: 260px;
+    flex-basis: 300px;
   }
 
   .recs-list.recs-grid {
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 0.75rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1.25rem 1rem;
   }
 }
 
-/* ---------------------------------------------------------------- Up next and Stash's queue */
-
-/* Add to queue above Not interested, both at least 48 px tall. */
-.recs-side {
-  display: flex;
-  flex: 0 0 48px;
-  flex-direction: column;
-}
-
-.recs-side .recs-add,
-.recs-side .recs-dislike {
-  flex: 1 0 48px;
-  min-height: 48px;
-}
-
-.recs-add {
-  border: 0;
-  background: none;
-  color: inherit;
-  font-size: 1.5rem;
-  line-height: 1;
-  opacity: 0.75;
-  cursor: pointer;
-}
-
-.recs-add:hover,
-.recs-add:focus-visible {
-  opacity: 1;
-}
-
-.recs-note {
-  padding: 0 0 0.5rem;
-  font-size: 0.85rem;
-  opacity: 0.7;
-}
-
-.recs-queue-all {
-  pointer-events: auto;
-  min-height: 48px;
-  border-radius: 999px;
-  margin-right: 0.5rem;
-  padding: 0 1rem;
-}
-
-@container (min-width: 640px) {
-  .recs-up-next .recs-side {
-    position: absolute;
-    top: 0.25rem;
-    right: 0.25rem;
-    flex-direction: row;
-    gap: 0.25rem;
+@container (min-width: 900px) {
+  .recs-page {
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
   }
 
-  .recs-up-next .recs-side .recs-add,
-  .recs-up-next .recs-side .recs-dislike {
-    position: static;
-    flex: none;
-    width: 40px;
-    height: 40px;
-    min-height: 40px;
-    border-radius: 50%;
-    background: rgba(0, 0, 0, 0.6);
-    color: #fff;
+  .recs-list.recs-row {
+    margin: 0 -1.5rem;
+    padding: 0 1.5rem 0.25rem;
+    scroll-padding-left: 1.5rem;
+  }
+
+  .recs-list.recs-grid {
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  }
+
+  .recs-row .recs-card,
+  .recs-grid .recs-card {
+    transition: background 0.15s, transform 0.15s, box-shadow 0.15s;
+  }
+}
+
+@media (hover: hover) and (min-width: 900px) {
+  .recs-row .recs-card:hover,
+  .recs-grid .recs-card:hover {
+    transform: translateY(-2px);
+    box-shadow: var(--recs-shadow);
   }
 }

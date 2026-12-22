@@ -597,8 +597,8 @@ pub(crate) async fn upsert_scenes(
         let inserted: Option<bool> = sqlx::query_scalar(
             "INSERT INTO scene (id, title, date, duration, height, studio_id, created_at, updated_at,
                rating100, o_counter, play_count, play_duration, resume_time, last_played_at,
-               play_history, o_history)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+               play_history, o_history, width, vr_file)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
              ON CONFLICT (id) DO UPDATE SET
                title = EXCLUDED.title, date = EXCLUDED.date, duration = EXCLUDED.duration,
                height = EXCLUDED.height, studio_id = EXCLUDED.studio_id,
@@ -606,17 +606,18 @@ pub(crate) async fn upsert_scenes(
                rating100 = EXCLUDED.rating100, o_counter = EXCLUDED.o_counter,
                play_count = EXCLUDED.play_count, play_duration = EXCLUDED.play_duration,
                resume_time = EXCLUDED.resume_time, last_played_at = EXCLUDED.last_played_at,
-               play_history = EXCLUDED.play_history, o_history = EXCLUDED.o_history
+               play_history = EXCLUDED.play_history, o_history = EXCLUDED.o_history,
+               width = EXCLUDED.width, vr_file = EXCLUDED.vr_file
              WHERE (scene.title, scene.date, scene.duration, scene.height, scene.studio_id,
                     scene.created_at, scene.updated_at, scene.rating100, scene.o_counter,
                     scene.play_count, scene.play_duration, scene.resume_time, scene.last_played_at,
-                    scene.play_history, scene.o_history)
+                    scene.play_history, scene.o_history, scene.width, scene.vr_file)
                IS DISTINCT FROM
                    (EXCLUDED.title, EXCLUDED.date, EXCLUDED.duration, EXCLUDED.height,
                     EXCLUDED.studio_id, EXCLUDED.created_at, EXCLUDED.updated_at,
                     EXCLUDED.rating100, EXCLUDED.o_counter, EXCLUDED.play_count,
                     EXCLUDED.play_duration, EXCLUDED.resume_time, EXCLUDED.last_played_at,
-                    EXCLUDED.play_history, EXCLUDED.o_history)
+                    EXCLUDED.play_history, EXCLUDED.o_history, EXCLUDED.width, EXCLUDED.vr_file)
              RETURNING (xmax = 0)",
         )
         .bind(s.id)
@@ -635,6 +636,10 @@ pub(crate) async fn upsert_scenes(
         .bind(a.last_played_at)
         .bind(&a.play_history)
         .bind(&a.o_history)
+        .bind(file.and_then(|f| f.width))
+        .bind(file.is_some_and(|f| {
+            crate::vr::file_looks_vr(f.basename.as_deref(), f.width, f.height)
+        }))
         .fetch_optional(&mut **tx)
         .await
         .with_context(|| format!("upserting scene {}", s.id))?;
@@ -853,6 +858,8 @@ mod db_tests {
     use sqlx::PgPool;
 
     use super::*;
+    use crate::features::Snapshot;
+    use crate::ranker::Params;
 
     #[derive(Default)]
     struct MockState {
@@ -982,6 +989,45 @@ mod db_tests {
         );
         assert_eq!(
             count(&pool, "SELECT count(*) FROM feature WHERE name = 'common'").await,
+            1
+        );
+    }
+
+    #[ignore = "needs Postgres: just test-db"]
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn vr_files_and_tags_are_recognised(pool: PgPool) {
+        let mut scenes: Vec<Value> = (1..=4).map(|i| scene(i, OLD, 0)).collect();
+        scenes[0]["files"] = json!([{"duration": 60.0, "width": 1920, "height": 1080, "basename": "Some Scene_180_sbs.mp4"}]);
+        scenes[1]["files"] =
+            json!([{"duration": 60.0, "width": 5760, "height": 2880, "basename": "plain.mp4"}]);
+        scenes[2]["tags"] = json!([{"id": "9", "name": "VR"}]);
+        let (stash, mock) = mock_stash(scenes).await;
+        run(&pool, &stash, &cfg(10), Kind::Full, Options::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM scene WHERE vr_file").await,
+            2,
+            "by name and by shape"
+        );
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM scene WHERE width = 5760").await,
+            1
+        );
+        let snap = Snapshot::load(&pool, &Params::default(), &[])
+            .await
+            .unwrap();
+        let vr: Vec<i32> = snap.scenes.iter().filter(|s| s.vr).map(|s| s.id).collect();
+        assert_eq!(vr, vec![1, 2, 3], "files, and the VR tag");
+
+        // A renamed file stops being VR at the next sync.
+        mock.lock().unwrap().scenes[0]["files"] =
+            json!([{"duration": 60.0, "height": 1080, "basename": "renamed.mp4"}]);
+        run(&pool, &stash, &cfg(10), Kind::Full, Options::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            count(&pool, "SELECT count(*) FROM scene WHERE vr_file").await,
             1
         );
     }

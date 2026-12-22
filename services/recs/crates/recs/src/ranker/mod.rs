@@ -71,6 +71,15 @@ pub struct Context<'a> {
     pub now: OffsetDateTime,
     pub seed: u64,
     pub explain: bool,
+    /// Leave VR scenes out: the browser isn't a headset.
+    pub hide_vr: bool,
+}
+
+impl Context<'_> {
+    /// Whether a scene can be offered at all: it has a file, and isn't VR when VR is hidden.
+    pub fn shows(&self, s: &crate::features::SceneInfo) -> bool {
+        s.has_file() && !(self.hide_vr && s.vr)
+    }
 }
 
 /// A row on the For You page, ranked in one go like any queue.

@@ -52,6 +52,8 @@ pub struct SceneInfo {
     pub studio: Option<String>,
     pub performers: Vec<String>,
     pub tags: Vec<String>,
+    /// A VR scene, by its tags or its file (see vr.rs).
+    pub vr: bool,
 }
 
 impl SceneInfo {
@@ -193,6 +195,9 @@ impl Snapshot {
                 FeatureKind::Studio => s.studio = Some(name_of(kind, fid)),
             }
         }
+        for s in &mut scenes {
+            s.vr = s.vr || s.tags.iter().any(|t| crate::vr::tag_is_vr(t));
+        }
 
         let excluded = Excluded::new(excluded_tags);
         let mut df: BTreeMap<(FeatureKind, i32), u32> = BTreeMap::new();
@@ -289,7 +294,7 @@ impl Snapshot {
         let fingerprint = fingerprint(pool).await?;
         let rows: Vec<SceneRow> = sqlx::query_as(
             "SELECT id, title, duration, height, created_at, rating100, o_counter, play_count,
-                    play_duration, resume_time, last_played_at
+                    play_duration, resume_time, last_played_at, vr_file
              FROM scene ORDER BY id",
         )
         .fetch_all(pool)
@@ -373,6 +378,7 @@ struct SceneRow {
     play_duration: f32,
     resume_time: f32,
     last_played_at: Option<OffsetDateTime>,
+    vr_file: bool,
 }
 
 impl SceneRow {
@@ -392,6 +398,7 @@ impl SceneRow {
             studio: None,
             performers: Vec::new(),
             tags: Vec::new(),
+            vr: self.vr_file,
         }
     }
 }
@@ -404,6 +411,7 @@ pub async fn fingerprint(pool: &PgPool) -> anyhow::Result<String> {
            (SELECT max(updated_at) FROM scene),
            (SELECT sum(play_count + o_counter) FROM scene),
            (SELECT sum(play_duration)::bigint FROM scene),
+           (SELECT count(*) FILTER (WHERE vr_file) FROM scene),
            (SELECT sum(resume_time)::bigint FROM scene),
            (SELECT max(last_played_at) FROM scene),
            (SELECT count(*) FROM scene_feature),
@@ -486,6 +494,7 @@ pub(crate) mod tests {
             studio: None,
             performers: vec![],
             tags: vec![],
+            vr: false,
         }
     }
 
