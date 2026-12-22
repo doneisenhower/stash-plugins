@@ -2,7 +2,7 @@ name: Recs
 # version-paths: services/recs/crates/recs-shim
 # artifacts: bin/recs-shim
 description: Personal recommendations from the recs service. Adds an "Up next" tab to scene pages that plays as a queue. Needs the recs service running (see services/recs in the source repo).
-version: 0.1.0
+version: 0.2.0
 exec:
   - /bin/sh
   - "{pluginDir}/recs-shim.sh"

@@ -232,26 +232,26 @@
 }
 
 @container (min-width: 640px) {
-  .recs-list {
+  .recs-up-next .recs-list {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
   }
 
-  .recs-card-main {
+  .recs-up-next .recs-card-main {
     flex-direction: column;
     gap: 0.4rem;
   }
 
-  .recs-thumb {
+  .recs-up-next .recs-thumb {
     flex: none;
     width: 100%;
   }
 
-  .recs-meta {
+  .recs-up-next .recs-meta {
     padding: 0 0.6rem 0.6rem;
   }
 
-  .recs-dislike {
+  .recs-up-next .recs-dislike {
     position: absolute;
     top: 0.25rem;
     right: 0.25rem;
@@ -260,5 +260,194 @@
     border-radius: 50%;
     background: rgba(0, 0, 0, 0.6);
     opacity: 0.85;
+  }
+}
+
+/* ---------------------------------------------------------------- For You page */
+
+.recs-page {
+  container-type: inline-size;
+  max-width: 1600px;
+  margin: 0 auto;
+  padding: 0.75rem 0.75rem calc(5.5rem + env(safe-area-inset-bottom));
+}
+
+.recs-shelf,
+.recs-feed {
+  margin-bottom: 1.25rem;
+}
+
+.recs-shelf-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.recs-shelf-title {
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin: 0 0 0.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.recs-shelf-play {
+  flex: none;
+  min-height: 44px;
+  padding: 0 0.25rem;
+}
+
+/* Vertical cards: shelves and the feed grid. */
+.recs-row .recs-card-main,
+.recs-grid .recs-card-main {
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.recs-row .recs-thumb,
+.recs-grid .recs-thumb {
+  flex: none;
+  width: 100%;
+}
+
+.recs-row .recs-meta,
+.recs-grid .recs-meta {
+  padding: 0 0.5rem 0.5rem;
+}
+
+.recs-row .recs-dislike,
+.recs-grid .recs-dislike {
+  position: absolute;
+  top: 0.15rem;
+  right: 0.15rem;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  opacity: 0.9;
+}
+
+/* Shelves: one row that scrolls sideways, snapping card by card. */
+.recs-list.recs-row {
+  flex-direction: row;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  scroll-padding-left: 0;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 0.25rem;
+}
+
+.recs-list.recs-row::-webkit-scrollbar {
+  display: none;
+}
+
+.recs-row .recs-card {
+  flex: 0 0 72%;
+  scroll-snap-align: start;
+}
+
+/* Feed: two columns on phones, more as the page widens. */
+.recs-list.recs-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.recs-grid .recs-people,
+.recs-grid .recs-reasons {
+  font-size: 0.75rem;
+}
+
+.recs-grid .recs-title {
+  font-size: 0.9rem;
+}
+
+.recs-refresh {
+  pointer-events: auto;
+  min-height: 48px;
+  border-radius: 999px;
+  margin-right: 0.5rem;
+  padding: 0 1rem;
+}
+
+@container (min-width: 600px) {
+  .recs-row .recs-card {
+    flex-basis: 260px;
+  }
+
+  .recs-list.recs-grid {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 0.75rem;
+  }
+}
+
+/* ---------------------------------------------------------------- Up next and Stash's queue */
+
+/* Add to queue above Not interested, both at least 48 px tall. */
+.recs-side {
+  display: flex;
+  flex: 0 0 48px;
+  flex-direction: column;
+}
+
+.recs-side .recs-add,
+.recs-side .recs-dislike {
+  flex: 1 0 48px;
+  min-height: 48px;
+}
+
+.recs-add {
+  border: 0;
+  background: none;
+  color: inherit;
+  font-size: 1.5rem;
+  line-height: 1;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.recs-add:hover,
+.recs-add:focus-visible {
+  opacity: 1;
+}
+
+.recs-note {
+  padding: 0 0 0.5rem;
+  font-size: 0.85rem;
+  opacity: 0.7;
+}
+
+.recs-queue-all {
+  pointer-events: auto;
+  min-height: 48px;
+  border-radius: 999px;
+  margin-right: 0.5rem;
+  padding: 0 1rem;
+}
+
+@container (min-width: 640px) {
+  .recs-up-next .recs-side {
+    position: absolute;
+    top: 0.25rem;
+    right: 0.25rem;
+    flex-direction: row;
+    gap: 0.25rem;
+  }
+
+  .recs-up-next .recs-side .recs-add,
+  .recs-up-next .recs-side .recs-dislike {
+    position: static;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
   }
 }

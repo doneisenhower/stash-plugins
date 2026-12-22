@@ -46,6 +46,7 @@ fn route(args: &Map<String, Value>) -> Result<Call, String> {
         "home" => post("home", "/v1/home"),
         "related" => post("related", "/v1/related"),
         "play" => post("play", "/v1/play"),
+        "enqueue" => post("enqueue", "/v1/enqueue"),
         "events" => post("events", "/v1/events"),
         "queue" => {
             let id = args
@@ -214,6 +215,14 @@ mod tests {
         let c = route(&args(json!({"op": "related", "scene_id": 3, "limit": 50}))).unwrap();
         assert_eq!((c.method, c.path.as_str()), (Method::Post, "/v1/related"));
         assert_eq!(c.body, Some(json!({"scene_id": 3, "limit": 50})));
+        for (op, path) in [
+            ("home", "/v1/home"),
+            ("play", "/v1/play"),
+            ("enqueue", "/v1/enqueue"),
+        ] {
+            let c = route(&args(json!({"op": op}))).unwrap();
+            assert_eq!((c.method, c.path.as_str()), (Method::Post, path));
+        }
         assert_eq!(
             route(&args(json!({"op": "events", "events": []})))
                 .unwrap()

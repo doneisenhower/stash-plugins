@@ -3,7 +3,7 @@
 //! Ranking happens once per queue; paging reads the stored rows, so a list never
 //! reshuffles or repeats while scrolling. Every stored row is also the impression log.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
@@ -14,11 +14,13 @@ use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::features::Snapshot;
-use crate::ranker::{self, Context, Params, RankError, Ranked, Ranker};
+use crate::ranker::{self, Activity, Context, Params, RankError, Ranked, Ranker};
 use crate::stash::Stash;
 
 /// Scenes per play link (DESIGN.md section 9).
 pub const PLAY_LIMIT: usize = 50;
+/// Longest Stash queue `enqueue` builds, so the URL stays a sane length.
+pub const QUEUE_URL_LIMIT: usize = 200;
 /// Events per batch.
 pub const MAX_EVENTS: usize = 500;
 
@@ -79,9 +81,11 @@ pub async fn create_related(
     let ranker = ranker::current();
     let now = OffsetDateTime::now_utc();
     let seed: u64 = rand::rng().random();
+    let activity = load_activity(pool, params, now).await?;
     let ctx = Context {
         snap,
         params,
+        activity: &activity,
         now,
         seed,
         explain,
@@ -102,6 +106,117 @@ pub async fn create_related(
     first.surface = Some("related".into());
     first.title = Some("Up next".into());
     Ok(first)
+}
+
+/// Dislikes, fatigue and what has been on screen, as of `now`. Read per request, so a
+/// dislike counts on the next request rather than after a snapshot rebuild.
+pub async fn load_activity(
+    pool: &PgPool,
+    params: &Params,
+    now: OffsetDateTime,
+) -> anyhow::Result<Activity> {
+    let disliked: Vec<i32> = sqlx::query_scalar("SELECT scene_id FROM feedback WHERE value = -1")
+        .fetch_all(pool)
+        .await?;
+    let since = now - time::Duration::days(params.fatigue_days);
+    let views: Vec<(i32, i64)> = sqlx::query_as(
+        "SELECT scene_id, count(*) FROM queue_item
+         WHERE seen_at >= $1 AND clicked_at IS NULL GROUP BY scene_id",
+    )
+    .bind(since)
+    .fetch_all(pool)
+    .await?;
+    let seen: Vec<i32> =
+        sqlx::query_scalar("SELECT DISTINCT scene_id FROM queue_item WHERE seen_at IS NOT NULL")
+            .fetch_all(pool)
+            .await?;
+    Ok(Activity {
+        disliked: disliked.into_iter().collect(),
+        unclicked_views: views
+            .into_iter()
+            .map(|(id, n)| (id, u32::try_from(n).unwrap_or(u32::MAX)))
+            .collect::<HashMap<_, _>>(),
+        seen: seen.into_iter().collect(),
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct Home {
+    pub shelves: Vec<QueuePage>,
+    pub feed: QueuePage,
+}
+
+/// Builds the For You page: each shelf and the feed become a stored queue, so every
+/// row can be played and paged like any other (DESIGN.md section 8, `POST /v1/home`).
+pub async fn create_home(
+    pool: &PgPool,
+    snap: &Snapshot,
+    params: &Params,
+    feed_len: usize,
+    feed_page: usize,
+    shelf_len: usize,
+    explain: bool,
+) -> Result<Home, QueueError> {
+    let ranker = ranker::current();
+    let now = OffsetDateTime::now_utc();
+    let seed: u64 = rand::rng().random();
+    let activity = load_activity(pool, params, now).await?;
+    let ctx = Context {
+        snap,
+        params,
+        activity: &activity,
+        now,
+        seed,
+        explain,
+    };
+    let started = std::time::Instant::now();
+    let shelves = ranker.shelves(&ctx, shelf_len);
+    let feed = ranker.home(&ctx, feed_len);
+    let rank_ms = started.elapsed().as_millis() as u64;
+
+    let mut pages = Vec::with_capacity(shelves.len());
+    for shelf in shelves {
+        let id = store(
+            pool,
+            shelf.surface,
+            shelf.seed_scene,
+            ranker.version(),
+            now,
+            seed,
+            shelf_len,
+            &shelf.items,
+        )
+        .await?;
+        let mut page = read_page(pool, snap, id, 0, shelf_len).await?;
+        page.surface = Some(shelf.surface.into());
+        page.title = Some(shelf.title);
+        pages.push(page);
+    }
+    let id = store(
+        pool,
+        "home",
+        None,
+        ranker.version(),
+        now,
+        seed,
+        feed_len,
+        &feed,
+    )
+    .await?;
+    let mut first = read_page(pool, snap, id, 0, feed_page).await?;
+    first.surface = Some("home".into());
+    first.title = Some("For You".into());
+    debug!(
+        rank_ms,
+        shelves = pages.len(),
+        feed = first.total,
+        disliked = activity.disliked.len(),
+        "home built"
+    );
+    Ok(Home {
+        shelves: pages,
+        feed: first,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -285,6 +400,82 @@ pub async fn play(
     let dropped = ids.len().min(PLAY_LIMIT).saturating_sub(confirmed.len());
     debug!(queue = %id, position, count = confirmed.len(), dropped, "play link");
     Ok(link(&confirmed, dropped))
+}
+
+#[derive(Debug, Serialize, PartialEq)]
+pub struct Enqueued {
+    /// The whole Stash queue to put in the URL, current scenes first.
+    pub scene_ids: Vec<i32>,
+    pub added: usize,
+    /// Scenes left out because they no longer exist (from either list).
+    pub dropped: usize,
+}
+
+/// Appends queue rows at `positions` to the Stash queue the browser is playing
+/// (`current`, from its `qs` parameters). Stash loads a queue with `findScenes(ids:)`,
+/// which fails on any missing ID, so the whole list is checked, not just the additions.
+pub async fn enqueue(
+    pool: &PgPool,
+    snap: &Snapshot,
+    stash: Option<&Stash>,
+    id: Uuid,
+    positions: &[i32],
+    current: &[i32],
+) -> Result<Enqueued, QueueError> {
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM queue WHERE id = $1)")
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+    if !exists {
+        return Err(QueueError::NotFound(id));
+    }
+    let rows: Vec<(i32, i32)> = sqlx::query_as(
+        "SELECT position, scene_id FROM queue_item WHERE queue_id = $1 AND position = ANY($2)",
+    )
+    .bind(id)
+    .bind(positions)
+    .fetch_all(pool)
+    .await?;
+    // Keep the order the browser asked for.
+    let additions: Vec<i32> = positions
+        .iter()
+        .filter_map(|p| rows.iter().find(|r| r.0 == *p).map(|r| r.1))
+        .collect();
+    // Queueing a scene is a click: the first one wins.
+    sqlx::query(
+        "UPDATE queue_item SET clicked_at = COALESCE(clicked_at, now())
+         WHERE queue_id = $1 AND position = ANY($2)",
+    )
+    .bind(id)
+    .bind(positions)
+    .execute(pool)
+    .await?;
+
+    let merged: Vec<i32> = current.iter().chain(&additions).copied().collect();
+    let wanted = dedupe_in_mirror(&merged, snap, QUEUE_URL_LIMIT);
+    let confirmed = match stash {
+        Some(st) => match st.existing_scenes(&wanted).await {
+            Ok(c) => c,
+            Err(e) => {
+                warn!(error = %e, "could not confirm scenes with Stash; using the mirror");
+                wanted.clone()
+            }
+        },
+        None => wanted.clone(),
+    };
+    let before: HashSet<i32> = current.iter().copied().collect();
+    let added = confirmed.iter().filter(|id| !before.contains(id)).count();
+    let unique: HashSet<i32> = merged.iter().copied().collect();
+    let dropped = unique
+        .len()
+        .min(QUEUE_URL_LIMIT)
+        .saturating_sub(confirmed.len());
+    debug!(queue = %id, added, dropped, total = confirmed.len(), "enqueue");
+    Ok(Enqueued {
+        scene_ids: confirmed,
+        added,
+        dropped,
+    })
 }
 
 /// Unique IDs, in order, that are still in the mirror, at most `limit`.
@@ -500,6 +691,149 @@ mod db_tests {
         .await
         .unwrap();
         assert!(clicked.is_some());
+    }
+
+    #[ignore = "needs Postgres: just test-db"]
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn home_stores_every_shelf_and_the_feed(pool: PgPool) {
+        let mut snap = library();
+        // Scene 1 was enjoyed yesterday, scene 2 is half watched.
+        let now = OffsetDateTime::now_utc();
+        let r = snap.row_of[&1];
+        snap.scenes[r].play_count = 1;
+        snap.scenes[r].play_duration = 600.0;
+        snap.scenes[r].o_counter = 1;
+        snap.scenes[r].last_played_at = Some(now - time::Duration::days(1));
+        let r = snap.row_of[&2];
+        snap.scenes[r].resume_time = 300.0;
+        snap.scenes[r].last_played_at = Some(now);
+        let home = create_home(&pool, &snap, &Params::default(), 50, 3, 10, true)
+            .await
+            .unwrap();
+        let surfaces: Vec<&str> = home
+            .shelves
+            .iter()
+            .filter_map(|s| s.surface.as_deref())
+            .collect();
+        assert_eq!(surfaces, vec!["continue", "because"]);
+        assert_eq!(home.shelves[0].items[0].scene_id, 2);
+        assert_eq!(home.feed.surface.as_deref(), Some("home"));
+        assert_eq!(home.feed.items.len(), 3);
+        assert!(
+            home.feed.items.iter().all(|i| i.scene_id != 1),
+            "played scenes stay out of For You"
+        );
+        // Every shelf is a real queue: it pages and plays.
+        let again = read_page(&pool, &snap, home.feed.queue_id, 3, 50)
+            .await
+            .unwrap();
+        assert_eq!(again.items.len() as i64, home.feed.total - 3);
+        let link = play(&pool, &snap, None, home.shelves[0].queue_id, 0)
+            .await
+            .unwrap();
+        assert!(link.url.unwrap().starts_with("/scenes/2?"));
+    }
+
+    #[ignore = "needs Postgres: just test-db"]
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn activity_counts_unclicked_views_and_dislikes(pool: PgPool) {
+        let snap = library();
+        let p = Params::default();
+        for _ in 0..3 {
+            let q = create_related(&pool, &snap, &p, 1, 50, 10, false)
+                .await
+                .unwrap();
+            let pos = q.items.iter().find(|i| i.scene_id == 3).unwrap().position;
+            record_events(
+                &pool,
+                &[Event::Seen {
+                    queue_id: q.queue_id,
+                    position: pos,
+                }],
+            )
+            .await
+            .unwrap();
+        }
+        let q = create_related(&pool, &snap, &p, 1, 50, 10, false)
+            .await
+            .unwrap();
+        let pos = q.items.iter().find(|i| i.scene_id == 4).unwrap().position;
+        record_events(
+            &pool,
+            &[
+                Event::Seen {
+                    queue_id: q.queue_id,
+                    position: pos,
+                },
+                Event::Clicked {
+                    queue_id: q.queue_id,
+                    position: pos,
+                },
+                Event::Disliked { scene_id: 5 },
+            ],
+        )
+        .await
+        .unwrap();
+        let a = load_activity(&pool, &p, OffsetDateTime::now_utc())
+            .await
+            .unwrap();
+        assert_eq!(a.unclicked_views.get(&3), Some(&3));
+        assert_eq!(a.unclicked_views.get(&4), None, "a click clears fatigue");
+        assert!(a.seen.contains(&3) && a.seen.contains(&4));
+        assert!(a.disliked.contains(&5));
+        // Outside the window nothing counts.
+        let later = OffsetDateTime::now_utc() + time::Duration::days(31);
+        assert!(
+            load_activity(&pool, &p, later)
+                .await
+                .unwrap()
+                .unclicked_views
+                .is_empty()
+        );
+        // The dislike applies to the very next ranking, without a snapshot rebuild.
+        let q = create_related(&pool, &snap, &p, 1, 50, 10, false)
+            .await
+            .unwrap();
+        assert!(q.items.iter().all(|i| i.scene_id != 5));
+    }
+
+    #[ignore = "needs Postgres: just test-db"]
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn enqueue_appends_checks_and_counts_as_a_click(pool: PgPool) {
+        let snap = library();
+        let q = create_related(&pool, &snap, &Params::default(), 1, 50, 10, false)
+            .await
+            .unwrap();
+        let picks: Vec<i32> = q.items.iter().take(2).map(|i| i.scene_id).collect();
+        let positions: Vec<i32> = q.items.iter().take(2).map(|i| i.position).collect();
+        // Playing 1 with a queue that holds a scene deleted since (99) and one of the picks.
+        let current = vec![1, 99, picks[1]];
+        let e = enqueue(&pool, &snap, None, q.queue_id, &positions, &current)
+            .await
+            .unwrap();
+        assert_eq!(
+            e.scene_ids,
+            vec![1, picks[1], picks[0]],
+            "current first, no repeats, no missing scenes"
+        );
+        assert_eq!((e.added, e.dropped), (1, 1));
+        let clicked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM queue_item WHERE queue_id = $1 AND clicked_at IS NOT NULL",
+        )
+        .bind(q.queue_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clicked, 2);
+        // No queue yet: the current scene goes first so playback carries on into the picks.
+        let e = enqueue(&pool, &snap, None, q.queue_id, &positions[..1], &[1])
+            .await
+            .unwrap();
+        assert_eq!(e.scene_ids, vec![1, picks[0]]);
+        assert!(matches!(
+            enqueue(&pool, &snap, None, Uuid::new_v4(), &[0], &[1]).await,
+            Err(QueueError::NotFound(_))
+        ));
     }
 
     #[ignore = "needs Postgres: just test-db"]
