@@ -15,6 +15,19 @@ pub struct Pick {
 /// against similarity to what is already picked:
 /// `lambda * relevance_norm - (1 - lambda) * max_sim_to_picked`.
 pub fn select(snap: &Snapshot, candidates: &[(usize, f32)], n: usize, lambda: f32) -> Vec<Pick> {
+    select_capped(snap, candidates, n, lambda, None)
+}
+
+/// Like [`select`], but at most `cap` picks may share a group. `groups[i]` is
+/// candidate i's group; `None` means uncapped.
+pub fn select_capped(
+    snap: &Snapshot,
+    candidates: &[(usize, f32)],
+    n: usize,
+    lambda: f32,
+    groups: Option<(&[Option<usize>], usize)>,
+) -> Vec<Pick> {
+    let mut group_count: std::collections::HashMap<usize, usize> = Default::default();
     let max_rel = candidates.iter().map(|c| c.1).fold(0.0f32, f32::max);
     let norm: Vec<f32> = candidates
         .iter()
@@ -30,8 +43,13 @@ pub fn select(snap: &Snapshot, candidates: &[(usize, f32)], n: usize, lambda: f3
     let mut taken = vec![false; candidates.len()];
     let mut picks = Vec::with_capacity(n.min(candidates.len()));
     while picks.len() < n {
+        let full = |i: usize| {
+            groups.is_some_and(|(g, cap)| {
+                g[i].is_some_and(|g| group_count.get(&g).copied().unwrap_or(0) >= cap)
+            })
+        };
         let best = (0..candidates.len())
-            .filter(|&i| !taken[i])
+            .filter(|&i| !taken[i] && !full(i))
             .map(|i| (i, lambda * norm[i] - (1.0 - lambda) * max_sim[i]))
             // Ties go to the earlier (more relevant) candidate.
             .fold(None::<(usize, f32)>, |acc, x| match acc {
@@ -40,6 +58,9 @@ pub fn select(snap: &Snapshot, candidates: &[(usize, f32)], n: usize, lambda: f3
             });
         let Some((i, _)) = best else { break };
         taken[i] = true;
+        if let Some(g) = groups.and_then(|(g, _)| g[i]) {
+            *group_count.entry(g).or_default() += 1;
+        }
         picks.push(Pick {
             candidate: i,
             relevance_norm: norm[i],
@@ -88,6 +109,18 @@ mod tests {
             .map(|p| p.candidate)
             .collect();
         assert_eq!(order, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn caps_picks_per_group() {
+        let s = snapshot(4, &[(1, T, 1), (2, T, 2), (3, T, 3), (4, T, 4)], &[]);
+        let cands = [(0, 1.0), (1, 0.9), (2, 0.8), (3, 0.1)];
+        let groups = [Some(7), Some(7), Some(7), None];
+        let order: Vec<usize> = select_capped(&s, &cands, 4, 1.0, Some((&groups, 2)))
+            .iter()
+            .map(|p| p.candidate)
+            .collect();
+        assert_eq!(order, vec![0, 1, 3], "third pick from group 7 is refused");
     }
 
     #[test]

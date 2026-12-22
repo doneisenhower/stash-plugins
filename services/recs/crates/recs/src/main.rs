@@ -81,6 +81,19 @@ enum ExplainCmd {
         #[arg(long = "set")]
         set: Vec<String>,
     },
+    /// The For You page as it would be built now: taste, shelves and feed.
+    Home {
+        #[arg(short, long, default_value_t = 40)]
+        n: usize,
+        /// How many anchors and profile features to list.
+        #[arg(short, long, default_value_t = 10)]
+        k: usize,
+        #[arg(long)]
+        json: bool,
+        /// Parameter override, key=value (repeatable), e.g. --set explore_share=0.
+        #[arg(long = "set")]
+        set: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -193,11 +206,26 @@ async fn main() -> anyhow::Result<()> {
             let pool = db::connect(cfg.database_url()?).await?;
             let params = ranker::Params::default().with_overrides(&set)?;
             let snap = features::Snapshot::load(&pool, &params, &cfg.excluded_tags).await?;
-            let report = inspect::related(&snap, &params, id, n)?;
+            let activity =
+                queues::load_activity(&pool, &params, time::OffsetDateTime::now_utc()).await?;
+            let report = inspect::related(&snap, &params, &activity, id, n)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 print!("{}", inspect::print_related(&report));
+            }
+        }
+        Cmd::Explain(ExplainCmd::Home { n, k, json, set }) => {
+            let pool = db::connect(cfg.database_url()?).await?;
+            let params = ranker::Params::default().with_overrides(&set)?;
+            let snap = features::Snapshot::load(&pool, &params, &cfg.excluded_tags).await?;
+            let activity =
+                queues::load_activity(&pool, &params, time::OffsetDateTime::now_utc()).await?;
+            let report = inspect::home(&snap, &params, &activity, n, k);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", inspect::print_home(&report));
             }
         }
         Cmd::Scene { id, k, json, set } => {

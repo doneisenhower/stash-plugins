@@ -25,6 +25,7 @@ pub fn router() -> Router<AppState> {
         .route("/config", get(config))
         .route("/snapshot", get(snapshot))
         .route("/explain/related/{id}", get(explain_related))
+        .route("/explain/home", get(explain_home))
         .route("/scene/{id}", get(scene))
 }
 
@@ -93,7 +94,23 @@ async fn explain_related(
 ) -> Result<Json<Value>, ApiError> {
     let q = parse_query(raw)?;
     let (snap, params) = snapshot_for(&s, &q.set).await?;
-    let report = inspect::related(&snap, &params, id, q.n).map_err(rank_error)?;
+    let activity =
+        crate::queues::load_activity(&s.pool, &params, time::OffsetDateTime::now_utc()).await?;
+    let report = inspect::related(&snap, &params, &activity, id, q.n).map_err(rank_error)?;
+    Ok(Json(
+        serde_json::to_value(report).map_err(anyhow::Error::from)?,
+    ))
+}
+
+async fn explain_home(
+    State(s): State<AppState>,
+    RawQuery(raw): RawQuery,
+) -> Result<Json<Value>, ApiError> {
+    let q = parse_query(raw)?;
+    let (snap, params) = snapshot_for(&s, &q.set).await?;
+    let activity =
+        crate::queues::load_activity(&s.pool, &params, time::OffsetDateTime::now_utc()).await?;
+    let report = inspect::home(&snap, &params, &activity, q.n, q.k);
     Ok(Json(
         serde_json::to_value(report).map_err(anyhow::Error::from)?,
     ))

@@ -76,6 +76,10 @@ Do not rediscover these. Several are traps.
 
 So the plugin must validate and dedupe IDs before building a link, and never build one from an empty list. See section 9.
 
+- **[verified]** (v0.32.1 source) The scene page re-reads its queue from the URL whenever the query string changes, keyed to the scene: rewriting `qs` with `history.replace` on the same scene updates the Queue tab and leaves playback running, as long as `t` and `autoplay` are unchanged.
+- **[verified]** Auto-advance follows a `continue` flag read from the URL **only when the page opens**. After that the Queue tab's `#continue-checkbox` is the switch.
+- **[verified]** A queue started from a scene list is a filter (`qfp`, `qsort`, `qfc`…), paged 40 at a time, not an ID list. It can't take extra IDs without changing its paging.
+
 ### Watch activity
 - **[verified]** `updated_at` does **not** change when a scene is played, when resume time or play duration is saved, or when the o-counter is incremented. It does change on a `sceneUpdate`, such as setting a rating.
 - An incremental sync on `updated_at` alone therefore silently misses all watch history. Activity needs its own sync.
@@ -265,6 +269,7 @@ score   = 0.5 * cos(v, profile)
         - fatigue
 fatigue = 0.05 * min(times seen in 30 days without a click, 6)
 ```
+Dislikes, fatigue and "ever seen" come from recs's own tables and are read **per request**, not baked into the snapshot, so a dislike counts on the very next request instead of after a rebuild.
 
 ### Candidate rules
 - Exclude disliked scenes, scenes with no file, and anything played in the last 30 days.
@@ -274,6 +279,7 @@ fatigue = 0.05 * min(times seen in 30 days without a click, 6)
 1. Take the top 500 by score.
 2. Apply MMR down to 200: `0.75 * relevance - 0.25 * max similarity to already picked`. Normalize relevance to 0–1 first.
 3. Fill about 15% of positions with exploration, spread through the list. Pick random eligible scenes, favoring those never seen. Mark them `is_explore`.
+4. **Cap per anchor.** Group each candidate by its nearest anchor. At most `home_anchor_share` (5%, at least 2) of the feed may come from one group, and at most 4× that from one group enters the MMR pool. **[verified on a real library]** Big series of scenes with identical tags, performer and studio match one favourite at cosine 1.0. Without the cap they filled the whole 500-candidate pool, and one anchor explained almost every pick. With it, picks spread over many anchors and the profile, and the feed is far less repetitive.
 
 ### Related score
 ```
@@ -303,6 +309,7 @@ JSON over HTTP, internal only.
 | `POST /v1/related` | `{scene_id, limit}` → a queue |
 | `GET /v1/queue/{id}?offset=&limit=` | Next page of an existing queue |
 | `POST /v1/play` | `{queue_id, position}` → `{url}` ready to navigate to, or `{url: null, message}` if nothing is playable |
+| `POST /v1/enqueue` | `{queue_id, positions, current}` → `{scene_ids, added, dropped}`: the whole Stash queue for the URL, `current` first, additions after, deduped and checked against Stash |
 | `POST /v1/events` | Batch of `seen`, `clicked`, `disliked`, `undisliked` |
 | `POST /v1/sync` | `{kind: "full" \| "incremental"}`, returns 202 |
 | `GET /healthz` | Process is up |
@@ -379,12 +386,19 @@ ui:
 - It contains no logic beyond this. If it seems to need any, that logic belongs in the service.
 
 ### UI
-M3 ships the "Up next" tab (4). The rest come with M4.
+M3 shipped the "Up next" tab (4). M4 adds the rest. Coming back to For You shows the same page for 10 minutes unless you press Refresh, so going back from a scene doesn't reshuffle it.
 
 1. **Nav item** "For You" → `/plugins/recs`
 2. **For You page:** shelves as horizontal rows, then the main grid with infinite scroll. Buttons for Refresh and Play all.
 3. **Card:** screenshot, preview video on hover, duration, title, studio, performers, reasons, and a dislike button that removes the card with an undo.
 4. **Scene page tab** "Up next": related scenes, fetched when the tab is first opened, plus Play all.
+
+### Playing with Stash's queue
+Up next works with whatever Stash queue is playing (section 4):
+- Scenes already in the playing queue are hidden from Up next, with a note saying how many.
+- **＋** on a card, and **Queue all**, append to the playing queue, or start one with the current scene first. The plugin calls `enqueue` with the `qs` IDs from the URL. The service checks the **whole** merged list against the mirror and Stash, which also clears out stale IDs already queued, so one deleted scene can't break the Queue tab. The plugin then rewrites `qs` with `history.replace`, so playback isn't interrupted, ticks `#continue-checkbox` if it's off, and offers Undo, which restores the previous URL. Queueing counts as a click.
+- Filter queues (`qfp`) can't take IDs, so adding is hidden there.
+- Tapping a card or **Play all** still replaces the queue, starting from that card.
 
 ### Playing
 Clicking a card plays that scene and the ones after it. "Play all" starts at position 0. In both cases the plugin calls the `play` operation with the queue ID and position, then navigates to the returned `url`, or shows the returned message as a toast if `url` is null. All validation happens in the service (section 8).
@@ -572,9 +586,18 @@ Feature matrix, `related`, `recs explain related`, `recs scene`, and the `/debug
 *Done when:* the plugin installs from the published source, it works well in the installed Stash app on the Pixel 6a (checked at 412 × 915 in headless Chrome, then on the phone), pressing play runs through several scenes unattended, a deleted scene in the list does not break it, and the shim's round-trip time through `runPluginOperation` has been measured.
 *Status:* checked locally against the compose Stash (v0.32.1). Verified: the tab at 412 × 915, 900 and 1400 px in headless Chrome; dislike and undo; Play all opening Stash's queue; a queue with deleted scenes playing the rest; a round trip through `runPluginOperation` of about 3 ms for `health` and about 25 ms for `related`. Still open: installing from the published source, the real phone, and unattended playback through several scenes.
 
-**M4: Home**
+**M4: Home** (built; see status below)
 Engagement weights, home ranking, shelves, For You page, dislikes, fatigue.
 *Done when:* it is the page I open first.
+*Status:* built and checked against a throwaway local Stash (v0.32.1). Verified:
+- Engagement weights, profile plus anchors, fatigue and dislikes read per request, the anchor cap, exploration, and the cold start.
+- All three shelves: Continue watching, Because you watched, Watch again.
+- `POST /v1/home`, `recs explain home` and `/debug/explain/home`.
+- The For You page at 412 × 915 and 1400 px: shelves scroll sideways with snap points, the feed is a two-column grid on phones, Refresh, back keeps the same page for 10 minutes, the nav item, and the launch redirect (tested with `display-mode` faked, since headless Chrome can't emulate it).
+- Up next working with Stash's queue, including auto-advance into added scenes.
+- Home ranks a large real library in tens of milliseconds.
+
+Still open: whether it becomes the page you open first, on the phone.
 
 **M5: Evaluate and tune**
 *Done when:* `content-v1` beats the baselines below, or it is clear why not.

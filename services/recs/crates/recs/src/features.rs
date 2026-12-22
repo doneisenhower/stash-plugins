@@ -91,8 +91,10 @@ pub struct Snapshot {
     pub row_of: HashMap<i32, usize>,
     /// One L2-normalized row per scene, so a dot product is cosine similarity.
     pub matrix: CsMat<f32>,
+    /// The same matrix by column: which scenes have each feature. Lets a sparse row be
+    /// scored against every scene by touching only scenes that share a feature.
+    pub by_column: CsMat<f32>,
     pub columns: Vec<Column>,
-    pub disliked: HashSet<i32>,
     pub dropped: Dropped,
     pub zero_vectors: usize,
 }
@@ -103,7 +105,6 @@ pub struct Inputs {
     /// (scene_id, kind, feature_id)
     pub links: Vec<(i32, FeatureKind, i32)>,
     pub names: HashMap<(FeatureKind, i32), String>,
-    pub disliked: HashSet<i32>,
 }
 
 impl Snapshot {
@@ -129,6 +130,26 @@ impl Snapshot {
         v
     }
 
+    /// Calls `f(row, cos)` for every scene sharing a feature with scene `row`, using
+    /// the column index. `acc` is scratch space of one slot per scene, left zeroed.
+    pub fn for_each_similar(&self, row: usize, acc: &mut [f32], mut f: impl FnMut(usize, f32)) {
+        let mut touched: Vec<usize> = Vec::new();
+        for (c, &v) in self.row(row).iter() {
+            if let Some(col) = self.by_column.outer_view(c) {
+                for (r, &w) in col.iter() {
+                    if acc[r] == 0.0 {
+                        touched.push(r);
+                    }
+                    acc[r] += v * w;
+                }
+            }
+        }
+        for r in touched {
+            f(r, acc[r]);
+            acc[r] = 0.0;
+        }
+    }
+
     /// Dot product of every row with a dense vector.
     pub fn scores_against(&self, dense: &[f32]) -> Vec<f32> {
         self.matrix
@@ -148,7 +169,6 @@ impl Snapshot {
             mut scenes,
             mut links,
             names,
-            disliked,
         } = inputs;
         scenes.sort_by_key(|s| s.id);
         let row_of: HashMap<i32, usize> =
@@ -243,6 +263,7 @@ impl Snapshot {
             indptr.push(indices.len());
         }
         let matrix = CsMat::new((scenes.len(), columns.len()), indptr, indices, data);
+        let by_column = matrix.to_csc();
 
         Snapshot {
             built_at: OffsetDateTime::now_utc(),
@@ -252,8 +273,8 @@ impl Snapshot {
             scenes,
             row_of,
             matrix,
+            by_column,
             columns,
-            disliked,
             dropped,
             zero_vectors,
         }
@@ -281,10 +302,6 @@ impl Snapshot {
             sqlx::query_as("SELECT kind, id, name FROM feature")
                 .fetch_all(pool)
                 .await?;
-        let disliked: Vec<i32> =
-            sqlx::query_scalar("SELECT scene_id FROM feedback WHERE value = -1")
-                .fetch_all(pool)
-                .await?;
         let read_ms = t.elapsed().as_millis();
 
         let inputs = Inputs {
@@ -297,7 +314,6 @@ impl Snapshot {
                 .into_iter()
                 .filter_map(|(k, id, n)| FeatureKind::parse(&k).map(|k| ((k, id), n)))
                 .collect(),
-            disliked: disliked.into_iter().collect(),
         };
         let snap = Self::build(inputs, params, excluded_tags, fingerprint);
         info!(
@@ -392,9 +408,7 @@ pub async fn fingerprint(pool: &PgPool) -> anyhow::Result<String> {
            (SELECT max(last_played_at) FROM scene),
            (SELECT count(*) FROM scene_feature),
            (SELECT count(*) FROM feature),
-           (SELECT sum(length(name)) FROM feature),
-           (SELECT count(*) FROM feedback),
-           (SELECT max(created_at) FROM feedback))",
+           (SELECT sum(length(name)) FROM feature))",
     )
     .fetch_one(pool)
     .await?)
@@ -485,7 +499,6 @@ pub(crate) mod tests {
             scenes: (1..=n).map(info).collect(),
             links: links.to_vec(),
             names,
-            disliked: HashSet::new(),
         };
         let excluded: Vec<String> = excluded.iter().map(|s| s.to_string()).collect();
         Snapshot::build(inputs, &Params::default(), &excluded, String::new())
@@ -565,6 +578,31 @@ pub(crate) mod tests {
         assert!(s.cos(0, 1) > 0.99);
         assert_eq!(s.row(2).nnz(), 0);
         assert_eq!(s.cos(0, 2), 0.0);
+    }
+
+    #[test]
+    fn for_each_similar_matches_cos() {
+        let s = snapshot(
+            4,
+            &[
+                (1, T, 1),
+                (2, T, 1),
+                (2, T, 2),
+                (3, T, 2),
+                (4, T, 3),
+                (1, T, 3),
+            ],
+            &[],
+        );
+        let mut acc = vec![0.0; 4];
+        let mut seen = Vec::new();
+        s.for_each_similar(1, &mut acc, |r, c| {
+            assert!((c - s.cos(1, r)).abs() < 1e-6);
+            seen.push(r);
+        });
+        seen.sort();
+        assert_eq!(seen, vec![0, 1, 2], "scene 4 shares nothing with scene 2");
+        assert!(acc.iter().all(|&v| v == 0.0), "scratch left clean");
     }
 
     #[test]

@@ -3,6 +3,8 @@
 pub mod content_v1;
 pub mod mmr;
 
+use std::collections::{HashMap, HashSet};
+
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -50,19 +52,43 @@ pub enum RankError {
     NoFeatures(SceneId),
 }
 
+/// What recs itself has recorded, loaded per request rather than baked into the
+/// snapshot, so a dislike counts on the next request instead of after a rebuild.
+#[derive(Debug, Clone, Default)]
+pub struct Activity {
+    pub disliked: HashSet<SceneId>,
+    /// Times each scene was seen without a click within the fatigue window.
+    pub unclicked_views: HashMap<SceneId, u32>,
+    /// Scenes that have ever been on screen.
+    pub seen: HashSet<SceneId>,
+}
+
 /// Everything a ranker may read. Ranking never reads the clock or a global RNG.
-// `now` and `seed` are read by home ranking (decay, fatigue, exploration) from M4.
-#[allow(dead_code)]
 pub struct Context<'a> {
     pub snap: &'a Snapshot,
     pub params: &'a Params,
+    pub activity: &'a Activity,
     pub now: OffsetDateTime,
     pub seed: u64,
     pub explain: bool,
 }
 
+/// A row on the For You page, ranked in one go like any queue.
+#[derive(Debug, Clone, Serialize)]
+pub struct Shelf {
+    /// `continue`, `because` or `again`.
+    pub surface: &'static str,
+    pub title: String,
+    pub seed_scene: Option<SceneId>,
+    pub items: Vec<Ranked>,
+}
+
 pub trait Ranker: Send + Sync {
     fn version(&self) -> &'static str;
+    /// The For You feed. Never empty while the library has a playable scene.
+    fn home(&self, ctx: &Context, n: usize) -> Vec<Ranked>;
+    /// The shelves above the feed, in display order. Empty shelves are left out.
+    fn shelves(&self, ctx: &Context, n: usize) -> Vec<Shelf>;
     fn related(&self, ctx: &Context, seed: SceneId, n: usize) -> Result<Vec<Ranked>, RankError>;
 }
 
@@ -86,6 +112,40 @@ pub struct Params {
     /// Subtracted from already-played scenes in Related.
     pub related_played_penalty: f32,
 
+    // Engagement weight per scene (DESIGN.md section 7).
+    pub eng_completion: f32,
+    pub eng_per_o: f32,
+    pub eng_o_cap: i32,
+    /// A rating of `eng_rating_mid` adds nothing; each `eng_rating_scale` above adds 1.
+    pub eng_rating_mid: f32,
+    pub eng_rating_scale: f32,
+    /// Subtracted from a scene played but abandoned almost at once, with no o or rating.
+    pub eng_skip_penalty: f32,
+    pub eng_skip_completion: f32,
+    pub eng_half_life_days: f32,
+    pub eng_disliked: f32,
+
+    // Home.
+    pub home_profile_weight: f32,
+    pub home_anchor_weight: f32,
+    /// Liked scenes compared one by one, so separate tastes don't blur together.
+    pub home_anchors: usize,
+    /// At most this share of the feed may be explained by any one anchor, so a big
+    /// series of near-identical scenes can't take over.
+    pub home_anchor_share: f32,
+    pub fatigue_per_view: f32,
+    pub fatigue_max_views: u32,
+    pub fatigue_days: i64,
+    /// Share of feed positions given to exploration.
+    pub explore_share: f32,
+
+    // Shelves.
+    pub continue_min_resume_secs: f32,
+    pub continue_min_share: f32,
+    pub continue_max_share: f32,
+    /// Watch again only offers scenes last played longer ago than this.
+    pub again_min_days: i64,
+
     // Selection.
     /// Candidates kept for MMR.
     pub mmr_pool: usize,
@@ -104,6 +164,27 @@ impl Default for Params {
             related_seed_weight: 0.8,
             related_profile_weight: 0.2,
             related_played_penalty: 0.05,
+            eng_completion: 0.6,
+            eng_per_o: 0.5,
+            eng_o_cap: 3,
+            eng_rating_mid: 60.0,
+            eng_rating_scale: 40.0,
+            eng_skip_penalty: 0.3,
+            eng_skip_completion: 0.05,
+            eng_half_life_days: 90.0,
+            eng_disliked: -1.5,
+            home_profile_weight: 0.5,
+            home_anchor_weight: 0.5,
+            home_anchors: 200,
+            home_anchor_share: 0.05,
+            fatigue_per_view: 0.05,
+            fatigue_max_views: 6,
+            fatigue_days: 30,
+            explore_share: 0.15,
+            continue_min_resume_secs: 30.0,
+            continue_min_share: 0.05,
+            continue_max_share: 0.9,
+            again_min_days: 30,
             mmr_pool: 500,
             mmr_lambda: 0.75,
         }

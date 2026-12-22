@@ -1,6 +1,11 @@
 # recs
 
-Personal recommendations inside Stash. Adds an **Up next** tab to every scene page with scenes like the one you're watching. Tap a card or **Play all** and they play as a Stash queue.
+Personal recommendations inside Stash:
+
+- **For You**, in Stash's navbar: shelves (Continue watching, Because you watched…, Watch again) above a feed of unplayed scenes picked from what you've enjoyed. About 15% of the feed is deliberately "something different". If you installed Stash as an app, it opens here.
+- **Up next**, a tab on every scene page, with scenes like the one you're watching. It works with Stash's own queue: **＋** adds a scene after what's playing, **Queue all** adds them all, and scenes already queued are hidden. Tapping a card or **Play all** starts a new queue from there.
+
+Every card says why it's there ("Like …", "With …", "Tagged …"), and **✕** removes it, with an undo.
 
 The plugin is a thin shim. The [recs service](../../services/recs/) does the work: it mirrors your library, ranks scenes and remembers what you've seen. The service only ever reads from Stash.
 
@@ -24,7 +29,8 @@ recs.js (in Stash's UI)
       → HTTP to the recs service (RECS_URL)
 ```
 
-- `bin/recs-shim` is a static x86_64 binary (about 1 MB), so it runs on the official Alpine image and on glibc builds alike. It forwards only a fixed set of operations (`home`, `related`, `queue`, `play`, `events`, `health`) and never touches Stash.
+- `bin/recs-shim` is a static x86_64 binary (about 1 MB), so it runs on the official Alpine image and on glibc builds alike. It forwards only a fixed set of operations (`home`, `related`, `queue`, `play`, `enqueue`, `events`, `health`) and never touches Stash.
+- Adding to Stash's queue only rewrites the page URL (`?qs=…`) and ticks the Queue tab's Continue box. It changes no Stash data. The service checks every queued scene still exists first, because Stash refuses a whole queue if one scene is missing.
 - `recs.js` only renders and reports. Ranking, queues and validation all happen in the service. Seen events are batched (one call per 5 s at most), because each call starts a process.
 - The `runPluginOperation` call is how plugin UIs reach their backends. It is a GraphQL mutation by name, but it changes no Stash data.
 

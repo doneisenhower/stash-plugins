@@ -36,9 +36,11 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(readyz))
         .route("/v1/sync", post(start_sync))
+        .route("/v1/home", post(home))
         .route("/v1/related", post(related))
         .route("/v1/queue/{id}", get(queue_page))
         .route("/v1/play", post(play))
+        .route("/v1/enqueue", post(enqueue))
         .route("/v1/events", post(events));
     if state.cfg.debug {
         app = app
@@ -212,6 +214,49 @@ async fn related(
 }
 
 #[derive(Deserialize)]
+struct HomeRequest {
+    /// Scenes ranked into the For You feed.
+    #[serde(default = "default_feed_len")]
+    limit: usize,
+    /// Feed items returned now; the rest come through `queue`.
+    #[serde(default = "default_feed_page")]
+    page: usize,
+    #[serde(default = "default_page")]
+    shelf: usize,
+    #[serde(default)]
+    explain: bool,
+}
+
+fn default_feed_len() -> usize {
+    200
+}
+
+fn default_feed_page() -> usize {
+    40
+}
+
+async fn home(
+    State(s): State<AppState>,
+    Json(req): Json<HomeRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let snap = snapshot(&s)?;
+    let home = crate::queues::create_home(
+        &s.pool,
+        &snap,
+        s.store.params(),
+        req.limit.clamp(1, 500),
+        req.page.clamp(1, 200),
+        req.shelf.clamp(1, 50),
+        req.explain,
+    )
+    .await
+    .map_err(queue_error)?;
+    Ok(Json(
+        serde_json::to_value(home).map_err(anyhow::Error::from)?,
+    ))
+}
+
+#[derive(Deserialize)]
 struct PageQuery {
     #[serde(default)]
     offset: i32,
@@ -250,6 +295,41 @@ async fn play(
         .map_err(queue_error)?;
     Ok(Json(
         serde_json::to_value(link).map_err(anyhow::Error::from)?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct EnqueueRequest {
+    queue_id: uuid::Uuid,
+    positions: Vec<i32>,
+    /// The Stash queue the browser is playing, from its `qs` parameters.
+    #[serde(default)]
+    current: Vec<i32>,
+}
+
+async fn enqueue(
+    State(s): State<AppState>,
+    Json(req): Json<EnqueueRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if req.positions.len() > crate::queues::QUEUE_URL_LIMIT || req.current.len() > 1000 {
+        return Err(ApiError(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too many scenes".into(),
+        ));
+    }
+    let snap = snapshot(&s)?;
+    let out = crate::queues::enqueue(
+        &s.pool,
+        &snap,
+        s.stash.as_ref(),
+        req.queue_id,
+        &req.positions,
+        &req.current,
+    )
+    .await
+    .map_err(queue_error)?;
+    Ok(Json(
+        serde_json::to_value(out).map_err(anyhow::Error::from)?,
     ))
 }
 
