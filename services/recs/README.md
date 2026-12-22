@@ -17,6 +17,10 @@ just check        # fmt, clippy, tests
 
 `just dev-real http://127.0.0.1:9998` syncs from a real Stash (read-only, e.g. through `kubectl port-forward`) into the local database.
 
+## Production
+
+[DEPLOY.md](DEPLOY.md) covers creating the `stash-recs` database, running the service next to Stash, and pointing Stash at it.
+
 ## Configuration
 
 | Variable | Default | Notes |
