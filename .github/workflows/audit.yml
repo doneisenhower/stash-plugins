@@ -1,0 +1,27 @@
+name: audit
+
+# RustSec advisories for the recs crates: on lock file changes, and weekly, since new
+# advisories appear for code that hasn't changed.
+on:
+  push:
+    branches: [main]
+    paths: ["services/recs/Cargo.lock", ".github/workflows/audit.yml"]
+  pull_request:
+    paths: ["services/recs/Cargo.lock", ".github/workflows/audit.yml"]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --deny warnings --file services/recs/Cargo.lock
