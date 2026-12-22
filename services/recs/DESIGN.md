@@ -279,6 +279,7 @@ Dislikes, fatigue and "ever seen" come from recs's own tables and are read **per
   - the file name follows DeoVR / HereSphere conventions (`_180_sbs`, `_LR_180`, `_3dh`, `_mkx200`, `_fisheye190`…). A number alone ("Episode 180") doesn't count;
   - the frame is a VR shape: 2:1 or square, at least 3840 wide.
   The file checks run at sync, and only the yes/no answer (`scene.vr_file`) and the width are stored. File names never reach the database. VR scenes still count towards taste: the performers and tags you like in VR carry over.
+- **"Less of this."** After a dislike, the plugin offers the scene's studio, up to two performers and its three most specific tags (highest IDF). Each one picked goes in `less_of`, by name, so it also covers features left out of the matrix. Every scene carrying a marked name loses `less_of_penalty` (0.5) per name, up to two, in the feed, Related and the shelves. It is pushed down, not removed: Related from a scene of that studio still works. Exploration and the cold start leave marked scenes out entirely, Watch again skips them, and More with skips a marked performer. Marks are listed, and can be undone, on For You.
 
 ### Selection
 1. Take the top 500 by score.
@@ -288,12 +289,15 @@ Dislikes, fatigue and "ever seen" come from recs's own tables and are read **per
 
 ### Related score
 ```
-0.8 * cos(v, v_seed) + 0.2 * cos(v, profile)
+0.8 * cos(v, v_seed) + 0.2 * cos(v, profile) + 0.3 * cowatch(seed, v)
 ```
-Then MMR. Exclude the seed. Allow already-played scenes at a small penalty, since the seed matters more than novelty here.
+Then MMR. Exclude the seed. Allow already-played scenes at a small penalty, since the seed matters more than novelty here. A scene watched together with the seed is a candidate even with no feature in common.
+
+### Watched together (`cowatch.rs`)
+Stash's `play_history` gives every play a time. Plays more than 3 hours apart (`cowatch_session_gap_mins`) start a new session. Two different scenes at most 3 steps apart (`cowatch_window`) in one session were watched together, nearer counting more (1 / steps, the best per session). A pair's score is that total over `sqrt(plays_a × plays_b)`, capped at 1, so a scene played all the time doesn't look related to everything. The snapshot keeps the best 50 neighbours per scene and rebuilds whenever play history changes. It is the one signal tags can't give: "these go well together".
 
 ### Reasons
-Take the top two shared features between the scene and whatever drove its score, such as a performer name, a tag, or "Like <anchor title>". Exploration picks say "Something different". Reasons are how bad recommendations get debugged, so they must be true, not decorative.
+Take the top two shared features between the scene and whatever drove its score, such as a performer name, a tag, or "Like <anchor title>". Up next says "Often watched together" first when the pair shared more than one session. Exploration picks say "Something different". Reasons are how bad recommendations get debugged, so they must be true, not decorative.
 
 ### Cold start
 - No history: home falls back to a mix of recently added and random. It must never be empty.
@@ -315,7 +319,9 @@ JSON over HTTP, internal only.
 | `GET /v1/queue/{id}?offset=&limit=` | Next page of an existing queue |
 | `POST /v1/play` | `{queue_id, position}` → `{url}` ready to navigate to, or `{url: null, message}` if nothing is playable |
 | `POST /v1/enqueue` | `{queue_id, positions, current}` → `{scene_ids, added, dropped}`: the whole Stash queue for the URL, `current` first, additions after, deduped and checked against Stash |
-| `POST /v1/events` | Batch of `seen`, `clicked`, `disliked`, `undisliked` |
+| `POST /v1/events` | Batch of `seen`, `clicked`, `disliked`, `undisliked`, `less_of` and `undo_less_of` (`{kind: "studio" \| "performer" \| "tag", name}`) |
+| `GET /v1/less-of` | Everything marked "less of", newest first |
+| `GET /metrics` | Prometheus metrics (section 10) |
 | `POST /v1/sync` | `{kind: "full" \| "incremental"}`, returns 202 |
 | `GET /healthz` | Process is up |
 | `GET /readyz` | Database reachable and a matrix is loaded |
@@ -326,6 +332,10 @@ JSON over HTTP, internal only.
   "shelves": [
     {"surface": "continue", "title": "Continue watching", "queue_id": "…", "items": []},
     {"surface": "because", "title": "Because you watched …", "queue_id": "…", "items": []},
+    {"surface": "new", "title": "New this week", "queue_id": "…", "items": []},
+    {"surface": "performer", "title": "More with …", "queue_id": "…", "items": []},
+    {"surface": "rated", "title": "Rated highly, never finished", "queue_id": "…", "items": []},
+    {"surface": "short", "title": "Quick ones", "queue_id": "…", "items": []},
     {"surface": "again", "title": "Watch again", "queue_id": "…", "items": []}
   ],
   "feed": {"surface": "home", "title": "For You", "queue_id": "…", "total": 200, "next_offset": 40, "items": []}
@@ -334,13 +344,19 @@ JSON over HTTP, internal only.
 Item:
 ```json
 {"position": 0, "scene_id": 123, "title": "…", "duration": 1520.4, "height": 1080,
- "studio": "…", "performers": ["…"], "resume_time": 0, "reasons": ["…"], "is_explore": false}
+ "studio": "…", "performers": ["…"], "tags": ["…"], "resume_time": 0, "reasons": ["…"],
+ "is_explore": false}
 ```
 
 - Ranking happens once per queue. Paging reads stored rows, so the list never reshuffles or repeats while scrolling.
 - Paging must still drop scenes deleted since the queue was built.
 - Empty shelves are omitted.
 - "Continue watching": resume time over 30 s and between 5% and 90% of duration, most recent first.
+- "New this week": unplayed, added in the last 7 days (`new_days`).
+- "More with <performer>": unplayed scenes with the performer behind the most liked scenes (summed anchor weight, at least two liked). The first of the top three with enough scenes wins.
+- "Rated highly, never finished": rated 80 or more (4/5), under 85% watched. Best rated first.
+- "Quick ones": unplayed, 1–15 minutes (`short_max_secs`).
+- These four rank by the For You score (newest first on ties, so they work on a cold start), go through MMR, never repeat Continue watching or each other, and need at least 3 scenes (`shelf_min_items`). Order: Continue, Because, New, More with, Rated, Quick, Watch again.
 - "Watch again": high engagement weight, last played over 30 days ago.
 - Events are idempotent. The first `seen_at` and `clicked_at` win.
 
@@ -413,6 +429,7 @@ Clicking a card plays that scene and the ones after it. "Play all" starts at pos
 
 ### Events
 - `seen`: card at least 50% visible for 1 second, using IntersectionObserver.
+- `less_of` / `undo_less_of`: from the dislike toast's choice chips, and the "Showing less of" list on For You. Picking one also drops the cached For You page, so the next visit reflects it.
 - Batch and flush every 5 s, on navigation, and before playing. Each call starts a process in the Stash container, so never send one per card.
 
 Use Stash's existing Bootstrap theme variables. Render titles as text, never as HTML.
@@ -556,9 +573,24 @@ Every part must run and be inspectable on a workstation, without the cluster. De
 | `STASH_API_KEY` | Optional. Stash currently has no login. |
 | `EXCLUDED_TAGS` | Comma-separated. A trailing `*` matches a prefix, e.g. `qbt:*,Corrupt` for the stash-qbt and media-health tags. |
 
+### Metrics
+`GET /metrics` serves Prometheus metrics, always on: counts and timings only, never titles, scene IDs or anything else from the library (`metrics.rs`). Engagement gauges are recomputed from Postgres every 5 minutes, so a scrape never queries the database.
+
+| Metric | Labels | What |
+|---|---|---|
+| `recs_http_requests_total`, `recs_http_request_duration_seconds` | `route` (the pattern, never the raw path), `status` | API traffic |
+| `recs_rank_duration_seconds`, `recs_recommendations_served_total` | `surface` | Ranking time and output |
+| `recs_events_total` | `type` | Events from the plugin |
+| `recs_sync_runs_total`, `recs_sync_duration_seconds`, `recs_sync_last_success_timestamp_seconds` | `kind`, `result` | Sync health (`kind`, since `job` belongs to Prometheus) |
+| `recs_snapshot_scenes`, `recs_snapshot_features`, `recs_snapshot_build_seconds`, `recs_snapshot_built_timestamp_seconds` | | The ranking snapshot |
+| `recs_engagement_7d` | `surface`, `outcome` = `seen`, `clicked`, `seen_clicked`, `finished` | The last 7 days of recommendations. Tap rate is `seen_clicked / seen` |
+| `recs_disliked_scenes`, `recs_less_of_marked` | | Feedback so far |
+
+[`grafana-dashboard.json`](grafana-dashboard.json) has rows for health (scrape, sync and snapshot age), engagement (tap rate and finished share by surface, cards seen and feedback per day) and performance (ranking and request time, errors, sync and build time). Every query was checked against a real Prometheus.
+
 ### Kubernetes
 - One Deployment, **one replica**, `strategy: Recreate`. The matrix and scheduler live in the process.
-- ClusterIP Service only. **No Ingress.** The API has no auth and exposes library contents and viewing history. Add a NetworkPolicy that admits only the Stash pod.
+- ClusterIP Service only. **No Ingress.** The API has no auth and exposes library contents and viewing history. Add a NetworkPolicy that admits only the Stash pod, plus Prometheus on port 8000 for `/metrics` (a NetworkPolicy works per port, not per path, so Prometheus could reach the API too: scrape from inside the cluster only).
 - Set `enableServiceLinks: false`, so Kubernetes does not inject `RECS_*` variables that could collide with settings.
 - Stateless apart from Postgres, so no PVC.
 - Requests around 200m CPU and 256Mi memory [default]. Lower them after measuring. No GPU.
@@ -609,10 +641,14 @@ Still open: whether it becomes the page you open first, on the phone.
 *Done when:* `content-v1` beats the baselines below, or it is clear why not.
 
 ### Evaluation
-- Time split: build the profile from plays before a cutoff, then check whether scenes first played after it rank highly. Report hit rate@20 and @100 over several cutoffs.
-- Baselines: random, newest first, and most-played performers. If it cannot beat those, more machinery will not help.
-- **Leakage:** `play_duration`, `rating100` and `o_counter` are current totals with no timestamps. For evaluation, derive weights from `play_history` and `o_history` only.
-- Past plays reflect how scenes were found before, so offline numbers undersell good new suggestions. Once live, track click rate per seen card, split by explore and non-explore.
+**[built: `recs eval`]** `recs eval [--days 30] [-k 10] [--set key=value]… [--json]` replays the recent past (`eval.rs`):
+- **Roll back.** The library is rolled back to a cutoff `--days` ago. Plays after it are forgotten (play counts, watch time and last played are recomputed from `play_history`), scenes first played after it become unwatched, scenes added after it don't exist yet, and co-watching is rebuilt from earlier plays only.
+- **For You.** Rank the feed as of the cutoff. Of the scenes first played after it, report the share in the top k, the share anywhere in the 200, and the mean reciprocal rank. Baselines: newest first, and the expected share for a random order.
+- **Up next.** For every pair of different scenes played back to back after the cutoff (both existing before it), rank Related for the first and report where the second landed: top k, anywhere, mean reciprocal rank, against random.
+- **What recs showed.** From the impression log, per surface: cards seen, tapped, tap rate (taps on seen cards over seen cards), and how many taps were finished (played for at least 80% of the length in total). Plus tap rate by position.
+- **Tuning.** `--set` runs the replay again with overrides, shown in a second column next to the defaults, e.g. `--set related_cowatch_weight=0` to see what co-watching adds.
+- **Leaks, all small:** o-counts and ratings have no usable history, so scenes played on both sides of the cutoff keep today's. Dislikes and "less of" are today's.
+- Past plays reflect how scenes were found before, so offline numbers undersell good new suggestions. The impression numbers, and the tap rate on the dashboard, are the live check.
 
 ### Tests worth having
 - Interrupted sync deletes nothing

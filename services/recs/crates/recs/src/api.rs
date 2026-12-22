@@ -41,7 +41,9 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/queue/{id}", get(queue_page))
         .route("/v1/play", post(play))
         .route("/v1/enqueue", post(enqueue))
-        .route("/v1/events", post(events));
+        .route("/v1/events", post(events))
+        .route("/v1/less-of", get(less_of))
+        .route("/metrics", get(crate::metrics::handler));
     if state.cfg.debug {
         app = app
             .route(
@@ -51,7 +53,7 @@ pub fn router(state: AppState) -> Router {
             .route("/debug/", get(crate::debug::page))
             .nest("/debug", crate::debug::router());
     }
-    app.with_state(state).layer(
+    app.with_state(state).route_layer(axum::middleware::from_fn(crate::metrics::track)).layer(
         ServiceBuilder::new()
             // The shim sends x-request-id; generate one for anything else.
             .layer(SetRequestIdLayer::new(REQUEST_ID, MakeRequestUuid))
@@ -360,5 +362,14 @@ async fn events(
         ));
     }
     let n = crate::queues::record_events(&s.pool, &req.events).await?;
+    for e in &req.events {
+        crate::metrics::METRICS.event(e.kind());
+    }
     Ok(Json(json!({ "accepted": n })))
+}
+
+/// Everything marked "less of", newest first, so it can be listed and undone.
+async fn less_of(State(s): State<AppState>) -> Result<Json<Value>, ApiError> {
+    let items = crate::queues::load_less_of(&s.pool).await?;
+    Ok(Json(json!({ "items": items })))
 }

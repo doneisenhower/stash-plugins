@@ -37,34 +37,29 @@ impl Ranker for ContentV1 {
             // Everything has been watched: never show an empty page.
             eligible = (0..snap.scenes.len()).filter(|&r| playable(r)).collect();
         }
-        let taste = Taste::new(ctx);
-        if taste.anchors.is_empty() {
-            return cold_start(ctx, &eligible, n);
+        // Exploration and the cold start never offer what was marked "less of".
+        let unmarked: Vec<usize> = eligible
+            .iter()
+            .copied()
+            .filter(|&r| ctx.less_of_penalty(&snap.scenes[r]) == 0.0)
+            .collect();
+        let scorer = Scorer::new(ctx);
+        if scorer.is_cold() {
+            let pool = if unmarked.is_empty() {
+                &eligible
+            } else {
+                &unmarked
+            };
+            return cold_start(ctx, pool, n);
         }
+        let (taste, anchor_of) = (&scorer.taste, &scorer.anchor_of);
 
-        let profile_cos = snap.scores_against(&taste.profile);
-        let (anchor_sim, anchor_of) = taste.anchor_scores(snap);
         let mut cands: Vec<Cand> = Vec::new();
         for &row in &eligible {
-            if profile_cos[row] <= 0.0 && anchor_sim[row] <= 0.0 {
+            if scorer.profile_cos[row] <= 0.0 && scorer.anchor_sim[row] <= 0.0 {
                 continue; // nothing in common with anything liked: exploration only
             }
-            let mut terms = vec![
-                ("profile_cos", p.home_profile_weight * profile_cos[row]),
-                ("anchor_sim", p.home_anchor_weight * anchor_sim[row]),
-            ];
-            let views = ctx
-                .activity
-                .unclicked_views
-                .get(&snap.scenes[row].id)
-                .copied()
-                .unwrap_or(0);
-            if views > 0 {
-                terms.push((
-                    "fatigue",
-                    -p.fatigue_per_view * views.min(p.fatigue_max_views) as f32,
-                ));
-            }
+            let terms = scorer.terms(ctx, row);
             let relevance = terms.iter().map(|t| t.1).sum();
             cands.push(Cand {
                 row,
@@ -134,7 +129,7 @@ impl Ranker for ContentV1 {
 
         // Exploration fills the reserved share, and any shortfall in the main list.
         let taken: HashSet<SceneId> = main.iter().map(|r| r.scene_id).collect();
-        let rest: Vec<usize> = eligible
+        let rest: Vec<usize> = unmarked
             .iter()
             .copied()
             .filter(|&r| !taken.contains(&snap.scenes[r].id))
@@ -146,6 +141,8 @@ impl Ranker for ContentV1 {
     fn shelves(&self, ctx: &Context, n: usize) -> Vec<Shelf> {
         let mut out = Vec::new();
         let cont = continue_watching(ctx, n);
+        // The middle shelves don't repeat each other or Continue watching.
+        let mut taken: HashSet<SceneId> = cont.iter().map(|r| r.scene_id).collect();
         if !cont.is_empty() {
             out.push(Shelf {
                 surface: "continue",
@@ -156,6 +153,15 @@ impl Ranker for ContentV1 {
         }
         if let Some(shelf) = because(ctx, n) {
             out.push(shelf);
+        }
+        let scorer = Scorer::new(ctx);
+        type MiddleShelf = fn(&Context, &Scorer, &HashSet<SceneId>, usize) -> Option<Shelf>;
+        let middle: [MiddleShelf; 4] = [new_this_week, more_with, rated_unfinished, quick_ones];
+        for make in middle {
+            if let Some(shelf) = make(ctx, &scorer, &taken, n) {
+                taken.extend(shelf.items.iter().map(|r| r.scene_id));
+                out.push(shelf);
+            }
         }
         let again = watch_again(ctx, n);
         if !again.is_empty() {
@@ -190,7 +196,14 @@ fn related_inner(
     let snap = ctx.snap;
     let p = ctx.params;
     let (seed_row, _) = snap.scene(seed).ok_or(RankError::UnknownScene(seed))?;
-    if snap.row(seed_row).nnz() == 0 {
+    let cowatch: std::collections::HashMap<usize, &crate::cowatch::Neighbour> = snap
+        .cowatch
+        .get(seed_row)
+        .into_iter()
+        .flatten()
+        .map(|nb| (nb.row, nb))
+        .collect();
+    if snap.row(seed_row).nnz() == 0 && cowatch.is_empty() {
         return Err(RankError::NoFeatures(seed));
     }
     let taste = Taste::new(ctx);
@@ -205,8 +218,9 @@ fn related_inner(
     let mut cands: Vec<Cand> = Vec::new();
     for (row, &sc) in seed_cos.iter().enumerate() {
         let s = &snap.scenes[row];
+        let together = cowatch.get(&row);
         if row == seed_row
-            || sc <= 0.0
+            || (sc <= 0.0 && together.is_none())
             || !shows(s)
             || ctx.activity.disliked.contains(&s.id)
             || (unplayed_only && !is_unplayed(s))
@@ -217,8 +231,15 @@ fn related_inner(
         if let Some(pc) = &profile_cos {
             terms.push(("profile_cos", p.related_profile_weight * pc[row]));
         }
+        if let Some(nb) = together {
+            terms.push(("cowatch", p.related_cowatch_weight * nb.score));
+        }
         if s.play_count > 0 {
             terms.push(("played_penalty", -p.related_played_penalty));
+        }
+        let less = ctx.less_of_penalty(s);
+        if less > 0.0 {
+            terms.push(("less_of", -less));
         }
         let relevance = terms.iter().map(|t| t.1).sum();
         cands.push(Cand {
@@ -236,10 +257,16 @@ fn related_inner(
         .map(|pick| {
             let c = &cands[pick.candidate];
             let contributions = shared_features(snap, c.row, &seed_dense);
+            let mut reasons = feature_reasons(&contributions);
+            // Said only when it happened in more than one session: a pattern, not a fluke.
+            if cowatch.get(&c.row).is_some_and(|nb| nb.sessions >= 2) {
+                reasons.insert(0, "Often watched together".into());
+                reasons.truncate(2);
+            }
             Ranked {
                 scene_id: snap.scenes[c.row].id,
                 score: c.relevance,
-                reasons: feature_reasons(&contributions),
+                reasons,
                 is_explore: false,
                 breakdown: ctx.explain.then(|| ScoreBreakdown {
                     terms: c.terms.clone(),
@@ -429,7 +456,7 @@ fn watch_again(ctx: &Context, n: usize) -> Vec<Ranked> {
         .iter()
         .enumerate()
         .filter(|(_, s)| ctx.shows(s) && s.last_played_at.is_some_and(|t| t < cutoff))
-        .filter(|(_, s)| !ctx.activity.disliked.contains(&s.id))
+        .filter(|(_, s)| !ctx.activity.disliked.contains(&s.id) && ctx.less_of_penalty(s) == 0.0)
         .map(|(row, s)| (row, engagement(s, false, ctx.now, p)))
         .filter(|&(_, w)| w > 0.0)
         .collect();
@@ -466,6 +493,267 @@ fn watch_again(ctx: &Context, n: usize) -> Vec<Ranked> {
             }
         })
         .collect()
+}
+
+/// Home relevance for any scene, shared by the feed and the shelves:
+/// `profile_weight * cos(v, profile) + anchor_weight * anchor_sim - fatigue - less_of`.
+struct Scorer {
+    taste: Taste,
+    profile_cos: Vec<f32>,
+    anchor_sim: Vec<f32>,
+    anchor_of: Vec<Option<usize>>,
+}
+
+impl Scorer {
+    fn new(ctx: &Context) -> Self {
+        let snap = ctx.snap;
+        let taste = Taste::new(ctx);
+        let n = snap.scenes.len();
+        if taste.anchors.is_empty() {
+            return Self {
+                taste,
+                profile_cos: vec![0.0; n],
+                anchor_sim: vec![0.0; n],
+                anchor_of: vec![None; n],
+            };
+        }
+        let profile_cos = snap.scores_against(&taste.profile);
+        let (anchor_sim, anchor_of) = taste.anchor_scores(snap);
+        Self {
+            taste,
+            profile_cos,
+            anchor_sim,
+            anchor_of,
+        }
+    }
+
+    /// No history yet.
+    fn is_cold(&self) -> bool {
+        self.taste.anchors.is_empty()
+    }
+
+    fn terms(&self, ctx: &Context, row: usize) -> Vec<(&'static str, f32)> {
+        let p = ctx.params;
+        let s = &ctx.snap.scenes[row];
+        let mut terms = vec![
+            ("profile_cos", p.home_profile_weight * self.profile_cos[row]),
+            ("anchor_sim", p.home_anchor_weight * self.anchor_sim[row]),
+        ];
+        let views = ctx
+            .activity
+            .unclicked_views
+            .get(&s.id)
+            .copied()
+            .unwrap_or(0);
+        if views > 0 {
+            terms.push((
+                "fatigue",
+                -p.fatigue_per_view * views.min(p.fatigue_max_views) as f32,
+            ));
+        }
+        let less = ctx.less_of_penalty(s);
+        if less > 0.0 {
+            terms.push(("less_of", -less));
+        }
+        terms
+    }
+}
+
+/// Scenes a middle shelf may offer: shown, not disliked, not on an earlier shelf.
+fn shelf_rows<'a>(
+    ctx: &'a Context,
+    taken: &'a HashSet<SceneId>,
+    keep: impl Fn(&SceneInfo) -> bool + 'a,
+) -> impl Iterator<Item = usize> + 'a {
+    ctx.snap
+        .scenes
+        .iter()
+        .enumerate()
+        .filter_map(move |(row, s)| {
+            (ctx.shows(s)
+                && !ctx.activity.disliked.contains(&s.id)
+                && !taken.contains(&s.id)
+                && keep(s))
+            .then_some(row)
+        })
+}
+
+/// Ranks `rows` by home relevance (newest first on ties, so a cold start still makes
+/// sense), diversifies, and keeps the shelf only if it has enough scenes.
+fn ranked_shelf(
+    ctx: &Context,
+    scorer: &Scorer,
+    rows: impl Iterator<Item = usize>,
+    n: usize,
+    shelf: (&'static str, String),
+    reasons: impl Fn(&SceneInfo) -> Vec<String>,
+) -> Option<Shelf> {
+    let snap = ctx.snap;
+    let mut cands: Vec<Cand> = rows
+        .map(|row| {
+            let terms = scorer.terms(ctx, row);
+            Cand {
+                row,
+                relevance: terms.iter().map(|t| t.1).sum(),
+                terms,
+            }
+        })
+        .collect();
+    cands.sort_by(|a, b| {
+        b.relevance
+            .total_cmp(&a.relevance)
+            .then(
+                snap.scenes[b.row]
+                    .created_at
+                    .cmp(&snap.scenes[a.row].created_at),
+            )
+            .then(a.row.cmp(&b.row))
+    });
+    cands.truncate(n * 3);
+    if cands.len() < ctx.params.shelf_min_items {
+        return None;
+    }
+    let pool: Vec<(usize, f32)> = cands.iter().map(|c| (c.row, c.relevance)).collect();
+    let items: Vec<Ranked> = mmr::select(snap, &pool, n, ctx.params.mmr_lambda)
+        .into_iter()
+        .map(|pick| {
+            let c = &cands[pick.candidate];
+            Ranked {
+                scene_id: snap.scenes[c.row].id,
+                score: c.relevance,
+                reasons: reasons(&snap.scenes[c.row]),
+                is_explore: false,
+                breakdown: ctx.explain.then(|| ScoreBreakdown {
+                    terms: c.terms.clone(),
+                    relevance: c.relevance,
+                    relevance_norm: pick.relevance_norm,
+                    max_sim_to_picked: pick.max_sim_to_picked,
+                    contributions: vec![],
+                }),
+            }
+        })
+        .collect();
+    let (surface, title) = shelf;
+    Some(Shelf {
+        surface,
+        title,
+        seed_scene: None,
+        items,
+    })
+}
+
+/// Unplayed scenes added in the last `new_days`.
+fn new_this_week(
+    ctx: &Context,
+    scorer: &Scorer,
+    taken: &HashSet<SceneId>,
+    n: usize,
+) -> Option<Shelf> {
+    let since = ctx.now - time::Duration::days(ctx.params.new_days);
+    let rows = shelf_rows(ctx, taken, |s| is_unplayed(s) && s.created_at >= since);
+    ranked_shelf(ctx, scorer, rows, n, ("new", "New this week".into()), |s| {
+        vec![match (ctx.now - s.created_at).whole_days() {
+            ..=0 => "Added today".to_string(),
+            1 => "Added yesterday".to_string(),
+            d => format!("Added {d} days ago"),
+        }]
+    })
+}
+
+/// Unplayed scenes with the performer behind the most liked scenes.
+fn more_with(ctx: &Context, scorer: &Scorer, taken: &HashSet<SceneId>, n: usize) -> Option<Shelf> {
+    let snap = ctx.snap;
+    let mut affinity: std::collections::HashMap<&str, (f32, usize)> = Default::default();
+    for &(row, w) in &scorer.taste.anchors {
+        for name in &snap.scenes[row].performers {
+            let e = affinity.entry(name.as_str()).or_default();
+            e.0 += w;
+            e.1 += 1;
+        }
+    }
+    let mut ranked: Vec<(&str, f32, usize)> = affinity
+        .into_iter()
+        .filter(|&(_, (_, liked))| liked >= 2)
+        .map(|(name, (w, liked))| (name, w, liked))
+        .collect();
+    ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(b.0)));
+    // The top few, in order: the first with enough unplayed scenes (and not marked
+    // "less of") gets the shelf.
+    ranked.into_iter().take(3).find_map(|(name, _, liked)| {
+        if ctx.activity.less_of.has(FeatureKind::Performer, name) {
+            return None;
+        }
+        let rows = shelf_rows(ctx, taken, |s| {
+            is_unplayed(s) && s.performers.iter().any(|p| p == name)
+        });
+        ranked_shelf(
+            ctx,
+            scorer,
+            rows,
+            n,
+            ("performer", format!("More with {name}")),
+            |_| vec![format!("You liked {liked} of theirs")],
+        )
+    })
+}
+
+/// Short unplayed scenes, for when there isn't much time.
+fn quick_ones(ctx: &Context, scorer: &Scorer, taken: &HashSet<SceneId>, n: usize) -> Option<Shelf> {
+    let max = ctx.params.short_max_secs;
+    let rows = shelf_rows(ctx, taken, |s| {
+        is_unplayed(s) && s.duration.is_some_and(|d| (60.0..=max).contains(&d))
+    });
+    ranked_shelf(ctx, scorer, rows, n, ("short", "Quick ones".into()), |s| {
+        let mins = (s.duration.unwrap_or(0.0) / 60.0).round() as u32;
+        vec![format!("{} min", mins.max(1))]
+    })
+}
+
+/// Rated highly but never watched to the end, best rated first.
+fn rated_unfinished(
+    ctx: &Context,
+    scorer: &Scorer,
+    taken: &HashSet<SceneId>,
+    n: usize,
+) -> Option<Shelf> {
+    let p = ctx.params;
+    let completion = |s: &SceneInfo| match s.duration {
+        Some(d) if d > 0.0 => (s.play_duration / (d * s.play_count.max(1) as f32)).min(1.0),
+        _ => 0.0,
+    };
+    let rows: Vec<usize> = shelf_rows(ctx, taken, |s| {
+        s.rating100.is_some_and(|r| r >= p.rated_min) && completion(s) < p.rated_max_completion
+    })
+    .collect();
+    let mut shelf = ranked_shelf(
+        ctx,
+        scorer,
+        rows.into_iter(),
+        n,
+        ("rated", "Rated highly, never finished".into()),
+        |s| {
+            let r = s.rating100.unwrap_or(0);
+            let stars = if r % 20 == 0 {
+                format!("{}", r / 20)
+            } else {
+                format!("{:.1}", f32::from(r) / 20.0)
+            };
+            let mut out = vec![format!("Rated {stars}/5")];
+            let c = completion(s);
+            out.push(if c > 0.0 {
+                format!("Stopped at {}%", (c * 100.0).round() as u32)
+            } else {
+                "Not started".into()
+            });
+            out
+        },
+    )?;
+    // Best rated first; relevance breaks ties.
+    let rating = |id: SceneId| ctx.snap.scene(id).and_then(|(_, s)| s.rating100);
+    shelf
+        .items
+        .sort_by_key(|r| std::cmp::Reverse(rating(r.scene_id)));
+    Some(shelf)
 }
 
 // ------------------------------------------------------------------ selection helpers
@@ -1069,8 +1357,169 @@ mod tests {
     #[test]
     fn empty_shelves_are_left_out() {
         let s = two_tastes();
-        let (p, a) = (Params::default(), Activity::default());
+        // The fixture's 10-minute scenes would all be "Quick ones".
+        let p = Params {
+            short_max_secs: 0.0,
+            ..Params::default()
+        };
+        let a = Activity::default();
         assert!(ContentV1.shelves(&ctx(&s, &p, &a), 10).is_empty());
+    }
+
+    #[test]
+    fn less_of_pushes_down_everywhere_and_is_never_explored() {
+        let s = library();
+        let p = Params::default();
+        let a = Activity::default();
+        let before = ContentV1.related(&ctx(&s, &p, &a), 1, 10).unwrap();
+        assert_eq!(before[0].scene_id, 2, "{:?}", ids(&before));
+
+        let less = Activity {
+            less_of: [(P, "performer1".to_string())].into_iter().collect(),
+            ..Default::default()
+        };
+        let after = ContentV1.related(&ctx(&s, &p, &less), 1, 10).unwrap();
+        assert_ne!(after[0].scene_id, 2, "{:?}", ids(&after));
+        let two = after
+            .iter()
+            .find(|r| r.scene_id == 2)
+            .expect("pushed down, not hidden");
+        let terms = &two.breakdown.as_ref().unwrap().terms;
+        assert!(
+            terms
+                .iter()
+                .any(|t| t.0 == "less_of" && (t.1 + 0.5).abs() < 1e-6)
+        );
+
+        // No history: the cold start (newest and random) leaves marked scenes out.
+        let home = ContentV1.home(&ctx(&s, &p, &less), 10);
+        assert!(home.iter().all(|r| r.scene_id != 2 && r.scene_id != 1));
+    }
+
+    #[test]
+    fn scenes_watched_together_are_related_even_with_nothing_in_common() {
+        let mut s = library();
+        let p = Params::default();
+        // 1 then 5, in two sessions a day apart. 5 shares no feature with 1.
+        let day = |d: i64, h: i64| now() - time::Duration::days(d) + time::Duration::hours(h);
+        for (id, t) in [
+            (1, day(3, 0)),
+            (5, day(3, 1)),
+            (1, day(2, 0)),
+            (5, day(2, 1)),
+        ] {
+            let r = s.row_of[&id];
+            s.scenes[r].plays.push(t);
+        }
+        for sc in &mut s.scenes {
+            sc.plays.sort();
+        }
+        s.cowatch = crate::cowatch::build(&s.scenes, &p, None);
+        let a = Activity::default();
+        let got = ContentV1.related(&ctx(&s, &p, &a), 1, 10).unwrap();
+        let five = got
+            .iter()
+            .find(|r| r.scene_id == 5)
+            .expect("co-watched scene offered");
+        assert_eq!(five.reasons[0], "Often watched together");
+    }
+
+    /// Performer 1 on scenes 1..=6, tag 9 on 11..=14; all 10 minutes long.
+    fn shelf_library() -> Snapshot {
+        let mut links = vec![];
+        for id in 1..=6 {
+            links.push((id, P, 1));
+            links.push((id, T, id));
+            links.push((id + 20, T, id));
+        }
+        for id in 11..=14 {
+            links.push((id, T, 9));
+        }
+        snapshot(30, &links, &[])
+    }
+
+    #[test]
+    fn new_shelves_follow_their_rules() {
+        let mut s = shelf_library();
+        played(&mut s, 1, 1, 1.0, 1, 40);
+        played(&mut s, 2, 1, 1.0, 1, 40);
+        for id in [11, 12, 13] {
+            let r = s.row_of[&id];
+            s.scenes[r].created_at = now() - time::Duration::days(2);
+        }
+        for (id, secs) in [(21, 300.0), (22, 420.0), (23, 1800.0), (24, 30.0)] {
+            let r = s.row_of[&id];
+            s.scenes[r].duration = Some(secs);
+        }
+        for (id, rating) in [(25, 90), (26, 80), (27, 60)] {
+            let r = s.row_of[&id];
+            s.scenes[r].rating100 = Some(rating);
+        }
+        let p = Params::default();
+        let a = Activity::default();
+        let shelves = ContentV1.shelves(&ctx(&s, &p, &a), 10);
+        let by = |name: &str| shelves.iter().find(|s| s.surface == name);
+
+        let new = by("new").expect("new this week");
+        let mut got = ids(&new.items);
+        got.sort();
+        assert_eq!(got, [11, 12, 13]);
+        assert_eq!(new.items[0].reasons, ["Added 2 days ago"]);
+
+        let more = by("performer").expect("more with the liked performer");
+        assert_eq!(more.title, "More with performer1");
+        let mut got = ids(&more.items);
+        got.sort();
+        assert_eq!(got, [3, 4, 5, 6], "unplayed scenes with them only");
+        assert_eq!(more.items[0].reasons, ["You liked 2 of theirs"]);
+
+        let quick = by("short").expect("quick ones");
+        let got = ids(&quick.items);
+        assert!(got.contains(&21) && got.contains(&22), "{got:?}");
+        assert!(
+            !got.contains(&23) && !got.contains(&24),
+            "too long, or a clip"
+        );
+        assert!(
+            got.iter().all(|id| ![11, 12, 13, 3, 4, 5, 6].contains(id)),
+            "no repeats"
+        );
+
+        let rated = by("rated");
+        assert!(
+            rated.is_none(),
+            "two highly rated scenes is too few for a shelf"
+        );
+        let p3 = Params {
+            shelf_min_items: 2,
+            ..Params::default()
+        };
+        let shelves = ContentV1.shelves(&ctx(&s, &p3, &a), 10);
+        let rated = shelves.iter().find(|s| s.surface == "rated").unwrap();
+        assert_eq!(
+            ids(&rated.items),
+            [25, 26],
+            "best rated first; 60 isn't enough"
+        );
+        assert_eq!(rated.items[0].reasons, ["Rated 4.5/5", "Not started"]);
+
+        let order: Vec<&str> = shelves.iter().map(|s| s.surface).collect();
+        let pos = |n: &str| order.iter().position(|s| *s == n).unwrap();
+        assert!(pos("new") < pos("performer") && pos("performer") < pos("short"));
+    }
+
+    #[test]
+    fn more_with_skips_a_performer_marked_less_of() {
+        let mut s = shelf_library();
+        played(&mut s, 1, 1, 1.0, 1, 40);
+        played(&mut s, 2, 1, 1.0, 1, 40);
+        let p = Params::default();
+        let a = Activity {
+            less_of: [(P, "performer1".to_string())].into_iter().collect(),
+            ..Default::default()
+        };
+        let shelves = ContentV1.shelves(&ctx(&s, &p, &a), 10);
+        assert!(shelves.iter().all(|s| s.surface != "performer"));
     }
 
     #[test]

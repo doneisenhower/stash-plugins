@@ -20,6 +20,7 @@
   const SEEN_MS = 1000; // a card counts as seen after 1 s at least half visible
   const FLUSH_MS = 5000;
   const UNDO_MS = 5000;
+  const LESS_OF_MS = 10000; // the dislike toast stays longer when it offers choices
   const debug = () => window.localStorage.getItem("recsDebug") === "1";
 
   // ------------------------------------------------------------------ backend
@@ -270,11 +271,42 @@
     if (box && !box.checked) box.click();
   }
 
+  // ------------------------------------------------------------------ "less of this"
+
+  const LESS_OF_LABEL = { studio: (n) => `From ${n}`, performer: (n) => `With ${n}`, tag: (n) => n };
+  const lessOfKey = (c) => `${c.kind}:${c.name}`;
+
+  /** What a dislike can also push down: the studio, two performers, three specific tags. */
+  function lessOfChoices(item) {
+    const out = [];
+    if (item.studio) out.push({ kind: "studio", name: item.studio });
+    (item.performers || []).slice(0, 2).forEach((name) => out.push({ kind: "performer", name }));
+    (item.tags || []).slice(0, 3).forEach((name) => out.push({ kind: "tag", name }));
+    return out;
+  }
+
+  /** Marks or unmarks one choice. For You is rebuilt on the next visit. */
+  function setLessOf(choice, on) {
+    track({ type: on ? "less_of" : "undo_less_of", kind: choice.kind, name: choice.name });
+    cachedHome = null;
+    return flush();
+  }
+
   function Toast({ toast }) {
     if (!toast) return null;
-    return h("div", { className: "recs-toast", role: "status" },
-      h("span", null, toast.text),
-      toast.action ? h("button", { type: "button", onClick: toast.action.run }, toast.action.label) : null);
+    const chips = toast.chips || [];
+    return h("div", { className: "recs-toast" + (chips.length ? " recs-toast-choices" : ""), role: "status" },
+      h("div", { className: "recs-toast-row" },
+        h("span", null, toast.text),
+        toast.action ? h("button", { type: "button", onClick: toast.action.run }, toast.action.label) : null),
+      chips.length ? h("div", { className: "recs-toast-chips" },
+        chips.map((c) => {
+          const on = toast.picked.has(lessOfKey(c));
+          return h("button", {
+            key: lessOfKey(c), type: "button", className: "recs-choice", "aria-pressed": on ? "true" : "false",
+            onClick: () => toast.toggle(c),
+          }, (on ? "✓ " : "") + LESS_OF_LABEL[c.kind](c.name));
+        })) : null);
   }
 
   /** Play, dislike with undo, and the toast: shared by every list of cards. */
@@ -286,10 +318,10 @@
     const timer = useRef(null);
     useEffect(() => () => clearTimeout(timer.current), []);
 
-    const show = (t) => {
+    const show = (t, ms) => {
       clearTimeout(timer.current);
       setToast(t);
-      timer.current = setTimeout(() => setToast(null), UNDO_MS);
+      timer.current = setTimeout(() => setToast(null), ms || UNDO_MS);
     };
 
     const play = async (queueId, position) => {
@@ -312,18 +344,31 @@
       remove();
       track({ type: "disliked", scene_id: item.scene_id });
       flush();
-      show({
-        text: "Got it: you won't see this again.",
+      const chips = lessOfChoices(item);
+      const picked = new Set();
+      const t = {
+        text: chips.length ? "Hidden. Show less of:" : "Got it: you won't see this again.",
+        chips,
+        picked,
+        toggle: (c) => {
+          const on = !picked.has(lessOfKey(c));
+          if (on) picked.add(lessOfKey(c));
+          else picked.delete(lessOfKey(c));
+          setLessOf(c, on);
+          show(Object.assign({}, t), LESS_OF_MS); // re-render, and keep it up
+        },
         action: {
           label: "Undo",
           run: () => {
             restore();
             track({ type: "undisliked", scene_id: item.scene_id });
+            chips.filter((c) => picked.has(lessOfKey(c))).forEach((c) => setLessOf(c, false));
             flush();
             setToast(null);
           },
         },
-      });
+      };
+      show(t, chips.length ? LESS_OF_MS : UNDO_MS);
     };
 
     /** Appends queue rows to the Stash queue playing on this page, or starts one with
@@ -502,12 +547,36 @@
       });
   }
 
-  /** "Because you watched X": a small kicker line, then X. */
+  /** "Because you watched X" and "More with X": a small kicker line, then X. */
   function shelfTitle(shelf) {
-    const m = shelf.surface === "because" && /^Because you watched (.+)$/.exec(shelf.title);
-    if (!m) return h("h2", { className: "recs-section-title" }, shelf.title);
+    const m = /^(Because you watched|More with) (.+)$/.exec(shelf.title);
+    if (!m || (shelf.surface !== "because" && shelf.surface !== "performer")) {
+      return h("h2", { className: "recs-section-title" }, shelf.title);
+    }
     return h("h2", { className: "recs-section-title" },
-      h("span", { className: "recs-kicker" }, "Because you watched"), m[1]);
+      h("span", { className: "recs-kicker" }, m[1]), m[2]);
+  }
+
+  /** "Showing less of N": what was marked, each with a way to take it back. */
+  function LessOfList({ reloadKey, onChange }) {
+    const [items, setItems] = useState([]);
+    useEffect(() => {
+      let live = true;
+      op("less_of").then((r) => live && setItems((r && r.items) || []), () => {});
+      return () => { live = false; };
+    }, [reloadKey]);
+    if (!items.length) return null;
+    const remove = (c) => {
+      setItems((xs) => xs.filter((x) => lessOfKey(x) !== lessOfKey(c)));
+      setLessOf(c, false).then(onChange);
+    };
+    return h("details", { className: "recs-less-of" },
+      h("summary", null, `Showing less of ${items.length === 1 ? "1 thing" : `${items.length} things`}`),
+      h("div", { className: "recs-toast-chips" },
+        items.map((c) => h("button", {
+          key: lessOfKey(c), type: "button", className: "recs-choice", "aria-pressed": "true",
+          "aria-label": `Stop showing less: ${LESS_OF_LABEL[c.kind](c.name)}`, onClick: () => remove(c),
+        }, LESS_OF_LABEL[c.kind](c.name), h("span", { className: "recs-choice-x", "aria-hidden": "true" }, " ✕")))));
   }
 
   /** One shelf: a row that scrolls sideways, with snap points. */
@@ -568,6 +637,8 @@
         "aria-label": "Refresh recommendations", title: "New picks",
       }, "↻︎"));
 
+    const lessOf = h(LessOfList, { reloadKey: home, onChange: () => fetchHome(true) });
+
     let body;
     if (error && !home) body = h("div", { className: "recs-message recs-error" }, error);
     else if (!home) {
@@ -584,7 +655,7 @@
             emptyText: "Nothing to recommend yet. Play a few scenes and come back.",
           })));
     }
-    return h("div", { className: "recs-page" }, header, body);
+    return h("div", { className: "recs-page" }, header, lessOf, body);
   }
 
   api.register.route(HOME_PATH, ForYou);
