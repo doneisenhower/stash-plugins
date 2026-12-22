@@ -477,7 +477,7 @@ This file moves to `services/recs/DESIGN.md` when the folder is created.
   - `# artifacts: <paths>`: untracked files to include. A missing one skips the plugin with a warning, so `ci.yml`'s index check runs without building the shim. Pages passes `--require-artifacts`, which makes it a failure.
   - `# version-paths: <paths>`: extra folders whose commits also count toward the plugin's version.
 - `pages.yml` builds the shim into `plugins/recs/bin/` before running `build_index.py`, in a `rust:1-alpine` container (the same as `just shim`), so the binary is static. `plugins/recs/.gitignore` ignores `bin/`.
-- A new `recs.yml` workflow, path-filtered to `services/recs/**` and `plugins/recs/**`, runs `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` against a Postgres service container. It then builds the image for linux/amd64 and pushes it to `ghcr.io/<owner>/stash-recs`, mirroring `exporter-image.yml`.
+- A new `recs.yml` workflow, path-filtered to `services/recs/**` and `plugins/recs/**`, runs `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` against a Postgres service container. The image builds for linux/amd64 alongside the tests. On `main`, a push job waits for both, then pushes to `ghcr.io/<owner>/stash-recs` from the warm layer cache.
 - The existing `ci.yml` needs no change: there are no Python files under `plugins/recs/`.
 - Add recs to the root README's plugin table, with a note that it needs the service running.
 - This repo and its Pages site are public. Only generic example manifests live here. Cluster-specific manifests and SOPS secrets stay in the infrastructure repo.
@@ -496,7 +496,7 @@ Stack [default], using established crates for the heavy work:
 | Misc | `uuid`, `rand`, `time`, `anyhow`, `thiserror` |
 | Tests, benchmarks | `cargo test`, `criterion` |
 
-The service image is a multi-stage build ending in `distroless/static` with a musl binary.
+The service image is a multi-stage build of a musl binary. Dependencies compile in their own layer from the manifests alone, so CI's layer cache skips them until `Cargo.lock` changes, and a commit costs only recs's own compile and fat-LTO link (about 1½ minutes). The final image is `scratch` with the binary, the CA bundle for HTTPS to Stash, and user 65532 (distroless's `nonroot`): about 4.7 MB compressed. There's no time zone data, since recs works in UTC. Thin LTO would link in about a quarter of the time, but makes the binary about 30% bigger.
 
 ### Local development and debugging
 
