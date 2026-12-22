@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<!-- Loads player_gestures.js against a fake video.js player and dispatches real touch
+     events. Run by test_player_gestures.py in headless Chrome. -->
+<html><head><meta charset="utf-8"><title>player-gestures wiring</title>
+<link rel="stylesheet" href="../player_gestures.css">
+<style>.video-js { position: relative; width: 400px; height: 300px; }</style>
+</head>
+<body><pre id="out">running</pre>
+<div class="video-js" id="player">
+  <video class="vjs-tech"></video>
+  <div class="vjs-text-track-display"></div>
+  <div class="vjs-control-bar"><button class="vjs-play-control">play</button></div>
+  <div class="vjs-big-button-group" style="position:absolute;inset:100px 0;display:flex;justify-content:space-around">
+    <button class="vjs-seek-button vjs-control vjs-button">back</button><button class="vjs-big-play-pause-button vjs-control vjs-button">play</button>
+  </div>
+</div>
+<script>
+"use strict";
+const root = document.getElementById("player");
+const handlers = {};
+const fake = {
+  time: 100, vol: 0.5, rate: 1, active: true, fs: true,
+  isDisposed: () => false,
+  currentTime(v) { if (v === undefined) return this.time; this.time = v; },
+  duration: () => 600,
+  volume(v) { if (v === undefined) return this.vol; this.vol = v; },
+  muted: () => false,
+  paused: () => false, play() {}, pause() {},
+  playbackRate(v) { if (v === undefined) return this.rate; this.rate = v; },
+  isFullscreen() { return this.fs; },
+  userActive(v) { this.active = v; },
+  on(ev, fn) { handlers[ev] = fn; },
+};
+root.player = fake;
+</script>
+<script src="../player_gestures.js"></script>
+<script>
+(async () => {
+  const lines = [];
+  const check = (c, name) => lines.push(`${c ? "PASS" : "FAIL"} ${name}`);
+  const frame = () => new Promise((r) => setTimeout(r, 50));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  await frame();
+
+  const video = root.querySelector("video");
+  const kids = [...root.children].map((e) => e.className);
+  check(kids[0] === "vjs-tech" && kids[1].includes("pg-dim") && kids[2].includes("pg-bright") && kids[3] === "pg-hud",
+    `layers sit right after the video, under the controls (${kids.join(", ")})`);
+
+  // What video.js would see.
+  let videoTouchEnds = 0;
+  video.addEventListener("touchend", () => videoTouchEnds++);
+  const r = root.getBoundingClientRect();
+  const touch = (target, x, y) => new Touch({ identifier: 1, target, clientX: r.left + x, clientY: r.top + y });
+  const fire = (target, type, x, y) => {
+    const t = touch(target, x, y);
+    const live = type === "touchend" || type === "touchcancel" ? [] : [t];
+    const ev = new TouchEvent(type, { bubbles: true, cancelable: true, touches: live, targetTouches: live, changedTouches: [t] });
+    target.dispatchEvent(ev);
+    return ev;
+  };
+  const tapAt = (target, x, y) => { fire(target, "touchstart", x, y); return fire(target, "touchend", x, y); };
+
+  const first = tapAt(video, 370, 150);
+  check(!first.defaultPrevented && videoTouchEnds === 1, "a single tap reaches video.js untouched");
+  await wait(60);
+  const secondTap = tapAt(video, 370, 150);
+  check(secondTap.defaultPrevented, "the second tap's touchend is prevented (no click, no dblclick fullscreen)");
+  check(videoTouchEnds === 1, "and stopped before video.js");
+  check(fake.time === 110, `double-tap right skipped 10s (now ${fake.time})`);
+  const hud = root.querySelector(".pg-hud");
+  check(hud.classList.contains("pg-show") && hud.textContent === "+10s", `HUD shows "${hud.textContent}"`);
+  check(fake.active === false, "controls are hidden after the skip");
+
+  await wait(800);
+  const btn = root.querySelector(".vjs-play-control");
+  tapAt(btn, 370, 280); await wait(60); const onBar = tapAt(btn, 370, 280);
+  check(!onBar.defaultPrevented && fake.time === 110, "taps on the control bar are left alone");
+  await wait(800);
+  const big = root.querySelector(".vjs-seek-button");
+  tapAt(big, 20, 150); await wait(60); const onBig = tapAt(big, 20, 150);
+  check(!onBig.defaultPrevented && fake.time === 110, "taps on Stash's big buttons are left alone");
+  const group = root.querySelector(".vjs-big-button-group");
+  await wait(800);
+  tapAt(group, 390, 150); await wait(60); const gap = tapAt(group, 390, 150);
+  check(gap.defaultPrevented && fake.time === 120, "the space between the big buttons is picture");
+  await wait(800);
+  let bigClicks = 0; big.addEventListener("click", () => bigClicks++);
+  tapAt(video, 20, 150); await wait(60);
+  const second = tapAt(big, 20, 150);
+  check(second.defaultPrevented && fake.time === 110, `a second tap landing on Stash's big button completes our double-tap (time ${fake.time})`);
+
+  // Volume swipe in fullscreen.
+  fire(video, "touchstart", 350, 250);
+  let moved;
+  for (let y = 240; y >= 100; y -= 20) moved = fire(video, "touchmove", 350, y);
+  check(moved.defaultPrevented, "swipe moves are prevented");
+  check(fake.vol > 0.5, `volume went up (${fake.vol.toFixed(2)})`);
+  fire(video, "touchend", 350, 100);
+
+  // Brightness is off by default: the left half is volume too.
+  const before = fake.vol;
+  fire(video, "touchstart", 50, 50);
+  for (let y = 60; y <= 140; y += 20) fire(video, "touchmove", 50, y);
+  fire(video, "touchend", 50, 140);
+  const dim = root.querySelector(".pg-dim");
+  check(fake.vol < before && !(Number(dim.style.opacity) > 0), `by default, a left swipe down lowers the volume, not the brightness (${fake.vol.toFixed(2)})`);
+  check(getComputedStyle(dim).pointerEvents === "none", "layers don't take touches");
+
+  check(getComputedStyle(root).touchAction === "pan-y", "in the page, vertical drags still scroll");
+  root.classList.add("vjs-fullscreen");
+  check(getComputedStyle(root).touchAction === "none", "in fullscreen, the browser leaves drags to us");
+
+  // A new source keeps the zoom; loadedmetadata re-places lost layers.
+  root.querySelectorAll(".pg-layer, .pg-hud").forEach((e) => e.remove());
+  handlers.loadedmetadata();
+  check(root.querySelector(".pg-hud") && root.querySelector(".pg-dim"), "layers are restored if video.js drops them");
+
+  const failed = lines.filter((l) => l.startsWith("FAIL")).length;
+  lines.push(failed ? `${failed} FAILED` : "ALL PASSED");
+  document.getElementById("out").textContent = lines.join("\n");
+})().catch((e) => { document.getElementById("out").textContent = "FAIL " + e.stack; });
+</script>
+</body></html>

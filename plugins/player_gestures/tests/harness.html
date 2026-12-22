@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<!-- Drives player_gestures.js's controller with a fake player and clock.
+     Run by test_player_gestures.py in headless Chrome; open it in a browser to see results. -->
+<html><head><meta charset="utf-8"><title>player-gestures tests</title>
+<script>window.playerGesturesDisabled = true;</script>
+<script src="../player_gestures.js"></script>
+</head>
+<body><pre id="out">running</pre>
+<script>
+"use strict";
+const W = 400, H = 800;
+
+function setup(opts = {}) {
+  const log = [];
+  const clock = { t: 1000, timers: [] };
+  const p = {
+    time: opts.time ?? 100, dur: opts.dur ?? 600, vol: opts.vol ?? 0.5, mute: false,
+    isPaused: opts.paused || false, rate: 1, fs: opts.fullscreen ?? true, active: true,
+    currentTime(v) { if (v === undefined) return this.time; this.time = v; log.push(`seek:${Math.round(v)}`); },
+    duration() { return this.dur; },
+    volume(v) { if (v === undefined) return this.vol; this.vol = v; },
+    muted(v) { if (v === undefined) return this.mute; this.mute = v; },
+    paused() { return this.isPaused; },
+    play() { this.isPaused = false; log.push("play"); },
+    pause() { this.isPaused = true; log.push("pause"); },
+    playbackRate(v) { if (v === undefined) return this.rate; this.rate = v; log.push(`rate:${v}`); },
+    isFullscreen() { return this.fs; },
+    userActive(v) { this.active = v; },
+  };
+  const settings = window.playerGestures.readSettings(opts.settings || {});
+  const out = { hud: null, brightness: null, boost: null, fit: null, buzz: 0 };
+  const g = window.playerGestures.createGestures({
+    player: () => p,
+    size: () => ({ width: W, height: H }),
+    settings: () => settings,
+    brightness: (b) => { out.brightness = b; },
+    boost: (x) => { out.boost = x; log.push(`boost:${x}`); },
+    fit: (f) => { out.fit = f; log.push(`fit:${f}`); },
+    hud: (m) => { out.hud = m; },
+    vibrate: () => { out.buzz++; },
+    now: () => clock.t,
+    setTimeout: (fn, ms) => { const id = clock.timers.length; clock.timers.push({ at: clock.t + ms, fn }); return id; },
+    clearTimeout: (id) => { if (clock.timers[id]) clock.timers[id].fn = null; },
+  });
+  const advance = (ms) => {
+    const until = clock.t + ms;
+    for (;;) {
+      const next = clock.timers.filter((x) => x.fn && x.at <= until).sort((a, b) => a.at - b.at)[0];
+      if (!next) break;
+      clock.t = next.at;
+      const fn = next.fn; next.fn = null; fn();
+    }
+    clock.t = until;
+  };
+  const pt = (x, y, id = 0) => ({ id, x, y });
+  // A tap: returns whether the end was consumed.
+  const tap = (x, y = H / 2) => {
+    g.onStart([pt(x, y)]);
+    advance(40);
+    return g.onEnd([], pt(x, y));
+  };
+  // A one-finger drag from (x0,y0) by (dx,dy) in steps; returns per-event results.
+  const drag = (x0, y0, dx, dy, { release = true } = {}) => {
+    const r = { start: g.onStart([pt(x0, y0)]), moves: [] };
+    for (let i = 1; i <= 5; i++) {
+      advance(16);
+      r.moves.push(g.onMove([pt(x0 + (dx * i) / 5, y0 + (dy * i) / 5)]));
+    }
+    if (release) r.end = g.onEnd([], pt(x0 + dx, y0 + dy));
+    return r;
+  };
+  return { log, clock, p, g, out, advance, tap, drag, pt };
+}
+
+const tests = {
+  "swiping up on the right raises the volume and shows it"() {
+    const { p, out, drag } = setup();
+    const r = drag(300, 600, 0, -H * 0.3, { release: false });
+    ok(r.moves.every(Boolean), "moves are consumed");
+    eq(Math.round(p.vol * 100), 100);
+    eq(out.hud.kind, "volume"); eq(out.hud.text, "100%");
+  },
+  "swiping down on the right lowers the volume to zero and mutes"() {
+    const { p, drag } = setup();
+    drag(300, 200, 0, H * 0.6);
+    eq(p.vol, 0); eq(p.mute, true);
+  },
+  "swiping up from muted unmutes from zero"() {
+    const { p, drag } = setup();
+    p.mute = true;
+    drag(300, 600, 0, -H * 0.12);
+    eq(p.mute, false); eq(Math.round(p.vol * 100), 20);
+  },
+  "volume stops at 100% without boost"() {
+    const { p, log, drag } = setup();
+    drag(300, 700, 0, -H * 0.8);
+    eq(p.vol, 1); ok(!log.some((l) => l.startsWith("boost")), "no boost");
+  },
+  "with boost, volume goes up to 200% through the gain and back"() {
+    const { p, out, log, drag, g } = setup({ settings: { volumeBoost: true } });
+    drag(300, 790, 0, -H * 0.9, { release: false });
+    eq(p.vol, 1); eq(out.boost, 2); eq(out.hud.max, 2); eq(out.hud.text, "200%");
+    g.onEnd([], { x: 300, y: 70 });
+    ok(out.buzz >= 1, "buzzes on passing 100%");
+    drag(300, 100, 0, H * 0.3);
+    eq(out.boost, 1.5); eq(p.vol, 1);
+    drag(300, 100, 0, H * 0.6);
+    eq(out.boost, 1); eq(Math.round(p.vol * 100), 50);
+    ok(log.includes("boost:1"), "gain reset");
+  },
+  "something else lowering the volume drops the boost"() {
+    const { p, out, drag, g } = setup({ settings: { volumeBoost: true } });
+    drag(300, 790, 0, -H * 0.9);
+    eq(out.boost, 2);
+    p.vol = 0.4; g.onVolumeChange();
+    eq(out.boost, 1);
+  },
+  "by default, swiping on the left is volume too"() {
+    const { p, out, drag } = setup();
+    drag(100, 600, 0, -H * 0.3);
+    eq(p.vol, 1); eq(out.brightness, null);
+  },
+  "swiping on the left changes brightness within limits, when on"() {
+    const { out, drag } = setup({ settings: { brightnessSwipe: true } });
+    drag(100, 200, 0, H * 0.3);
+    eq(Math.round(out.brightness * 100), 50);
+    drag(100, 100, 0, H * 0.9);
+    eq(out.brightness, 0.1);
+    drag(100, 790, 0, -H * 0.9, { release: false });
+    eq(out.brightness, 1.5);
+    eq(out.hud.kind, "brightness");
+  },
+  "outside fullscreen, vertical swipes are left to the page by default"() {
+    const { p, out, drag } = setup({ fullscreen: false });
+    const r = drag(300, 600, 0, -H * 0.3);
+    ok(r.moves.every((m) => !m), "nothing consumed");
+    eq(p.vol, 0.5); eq(out.hud, null);
+  },
+  "outside fullscreen, vertical swipes work when the setting is on"() {
+    const { p, drag } = setup({ fullscreen: false, settings: { swipeOutsideFullscreen: true } });
+    drag(300, 600, 0, -H * 0.3);
+    eq(p.vol, 1);
+  },
+  "horizontal swipe previews and seeks once on release"() {
+    const { p, log, out, drag } = setup();
+    const r = drag(50, 400, W / 2, 0, { release: false });
+    eq(log.filter((l) => l.startsWith("seek")).length, 0);
+    eq(out.hud.text, "+0:45"); eq(out.hud.detail, "2:25 / 10:00");
+    ok(r.moves.slice(1).every(Boolean), "consumed");
+  },
+  "horizontal swipe applies on release and clamps to the ends"() {
+    const { p, log, drag } = setup({ time: 20 });
+    drag(350, 400, -W * 0.9, 0);
+    eq(log, ["seek:0"]); eq(p.time, 0);
+  },
+  "swipe seek range follows the setting, and works outside fullscreen"() {
+    const { p, drag } = setup({ fullscreen: false, settings: { swipeSeekSeconds: 300 } });
+    drag(0, 400, W / 2, 0);
+    eq(p.time, 250);
+  },
+  "a single tap is passed through to video.js"() {
+    const { log, tap } = setup();
+    eq(tap(350), false); eq(log, []);
+  },
+  "double-tap right skips forward 10s and hides the controls"() {
+    const { p, log, out, tap, advance } = setup();
+    eq(tap(350), false); advance(100);
+    eq(tap(360), true);
+    eq(log, ["seek:110"]); eq(p.active, false);
+    eq(out.hud.kind, "forward"); eq(out.hud.text, "+10s");
+  },
+  "more taps keep adding to a skip streak"() {
+    const { log, out, tap, advance } = setup();
+    tap(350); advance(100); tap(350); advance(400);
+    eq(tap(350), true); advance(500);
+    eq(tap(350), true);
+    eq(log, ["seek:110", "seek:120", "seek:130"]); eq(out.hud.text, "+30s");
+  },
+  "wantsTap is true only while a second tap or a streak tap would count"() {
+    const { g, tap, advance } = setup();
+    eq(g.wantsTap(), false);
+    tap(350); eq(g.wantsTap(), true);
+    advance(400); eq(g.wantsTap(), false);
+    tap(350); advance(100); tap(350); advance(500); eq(g.wantsTap(), true, "streak");
+    advance(300); eq(g.wantsTap(), false);
+  },
+  "swipes and holds hide the controls"() {
+    const a = setup(); a.drag(50, 400, 100, 0, { release: false }); eq(a.p.active, false);
+    const b = setup(); b.drag(300, 600, 0, -200, { release: false }); eq(b.p.active, false);
+    const c = setup(); c.g.onStart([c.pt(200, 400)]); c.advance(600); eq(c.p.active, false);
+  },
+  "the streak ends after a pause, and a lone tap is a tap again"() {
+    const { log, tap, advance } = setup();
+    tap(350); advance(100); tap(350); advance(900);
+    eq(tap(350), false);
+    eq(log, ["seek:110"]);
+  },
+  "double-tap left skips back, clamped at the start"() {
+    const { p, out, tap, advance } = setup({ time: 4 });
+    tap(30); advance(100); tap(30);
+    eq(p.time, 0); eq(out.hud.text, "−4s");
+  },
+  "the skip length follows the setting"() {
+    const { p, tap, advance } = setup({ settings: { seekSeconds: 30 } });
+    tap(350); advance(100); tap(350);
+    eq(p.time, 130);
+  },
+  "double-tap in the middle toggles play and pause"() {
+    const { log, tap, advance } = setup();
+    tap(200); advance(100); eq(tap(200), true);
+    advance(1000); tap(200); advance(100); tap(200);
+    eq(log, ["pause", "play"]);
+  },
+  "taps in different zones are not a double-tap"() {
+    const { log, tap, advance } = setup();
+    tap(30); advance(100);
+    eq(tap(370), false); eq(log, []);
+  },
+  "taps too far apart are two single taps"() {
+    const { log, tap, advance } = setup();
+    tap(350); advance(400);
+    eq(tap(350), false); eq(log, []);
+  },
+  "press and hold plays at 2x until released"() {
+    const { p, g, out, advance, pt } = setup();
+    g.onStart([pt(200, 400)]); advance(600);
+    eq(p.rate, 2); eq(out.hud.kind, "speed");
+    ok(g.onMove([pt(203, 402)]), "moves while held are consumed");
+    eq(g.onEnd([], pt(203, 402)), true);
+    eq(p.rate, 1);
+  },
+  "hold restores a custom rate, and the speed follows the setting"() {
+    const { p, g, advance, pt } = setup({ settings: { longPressSpeed: 3 } });
+    p.rate = 1.25;
+    g.onStart([pt(200, 400)]); advance(600);
+    eq(p.rate, 3);
+    g.onEnd([], pt(200, 400));
+    eq(p.rate, 1.25);
+  },
+  "hold does nothing while paused or when set to 1"() {
+    const a = setup({ paused: true });
+    a.g.onStart([a.pt(200, 400)]); a.advance(600); a.g.onEnd([], a.pt(200, 400));
+    eq(a.log, []);
+    const b = setup({ settings: { longPressSpeed: 1 } });
+    b.g.onStart([b.pt(200, 400)]); b.advance(600);
+    eq(b.p.rate, 1);
+  },
+  "a hold is not also a tap, and a swipe cancels the hold"() {
+    const { p, g, log, advance, pt, drag, tap } = setup();
+    g.onStart([pt(350, 400)]); advance(600); g.onEnd([], pt(350, 400));
+    advance(100); eq(tap(350), false, "the next tap is a first tap");
+    advance(1000);
+    drag(350, 600, 0, -100); advance(600);
+    eq(p.rate, 1);
+  },
+  "by default, two fingers do nothing and aren't a tap"() {
+    const { g, out, log, pt, tap, advance } = setup();
+    tap(350); advance(50);
+    g.onStart([pt(350, 400, 0)]);
+    eq(g.onStart([pt(350, 400, 0), pt(350, 500, 1)]), false);
+    eq(g.onMove([pt(350, 350, 0), pt(350, 600, 1)]), false);
+    g.onEnd([pt(350, 350, 0)], pt(350, 600, 1));
+    eq(g.onEnd([], pt(350, 350, 0)), false);
+    eq(log, []); eq(out.fit, null);
+  },
+  "pinch out zooms to fill, pinch in fits, once per pinch, when on"() {
+    const { g, out, log, pt } = setup({ settings: { pinchZoom: true } });
+    g.onStart([pt(200, 400, 0)]);
+    eq(g.onStart([pt(200, 400, 0), pt(200, 500, 1)]), true);
+    ok(g.onMove([pt(200, 380, 0), pt(200, 520, 1)]), "consumed");
+    eq(out.fit, "cover"); eq(out.hud.text, "Zoom to fill");
+    g.onMove([pt(200, 300, 0), pt(200, 600, 1)]);
+    g.onEnd([pt(200, 300, 0)], pt(200, 600, 1)); g.onEnd([], pt(200, 300, 0));
+    g.onStart([pt(200, 300, 0)]); g.onStart([pt(200, 300, 0), pt(200, 600, 1)]);
+    g.onMove([pt(200, 400, 0), pt(200, 500, 1)]);
+    g.onEnd([pt(200, 400, 0)], pt(200, 500, 1)); g.onEnd([], pt(200, 400, 0));
+    eq(log, ["fit:cover", "fit:contain"]);
+  },
+  "a pinch is never a tap"() {
+    const { g, log, pt, tap, advance } = setup({ settings: { pinchZoom: true } });
+    tap(350); advance(50);
+    g.onStart([pt(350, 400, 0)]); g.onStart([pt(350, 400, 0), pt(350, 450, 1)]);
+    g.onEnd([pt(350, 400, 0)], pt(350, 450, 1));
+    eq(g.onEnd([], pt(350, 400, 0)), true);
+    eq(log, []);
+  },
+  "cancel (system back gesture) drops a swipe and restores speed"() {
+    const { p, g, log, out, advance, pt, drag } = setup();
+    drag(50, 400, W / 2, 0, { release: false });
+    g.onCancel();
+    eq(log, []); eq(out.hud, null);
+    g.onStart([pt(200, 400)]); advance(600); eq(p.rate, 2);
+    g.onCancel(); eq(p.rate, 1);
+  },
+  "a lost touchend can't wedge it"() {
+    const { log, drag, tap, advance } = setup();
+    drag(50, 400, W / 2, 0, { release: false });
+    advance(1000);
+    tap(350); advance(100); tap(350);
+    eq(log, ["seek:110"]);
+  },
+  "no duration (still loading): horizontal swipes are left alone"() {
+    const { log, drag } = setup({ dur: NaN });
+    const r = drag(50, 400, W / 2, 0);
+    ok(!r.moves.some(Boolean), "not consumed"); eq(log, []);
+  },
+  "settings: zero, missing or silly values fall back to the defaults"() {
+    const rs = window.playerGestures.readSettings;
+    eq(rs({}), { seekSeconds: 10, swipeSeekSeconds: 90, longPressSpeed: 2, volumeBoost: false, swipeOutsideFullscreen: false, haptics: true, brightnessSwipe: false, pinchZoom: false });
+    eq(rs({ seekSeconds: 0, longPressSpeed: 99, disableHaptics: true }).seekSeconds, 10);
+    eq(rs({ longPressSpeed: 99 }).longPressSpeed, 4);
+    eq(rs({ disableHaptics: true }).haptics, false);
+    eq(rs(null).seekSeconds, 10);
+  },
+  "haptics can be turned off"() {
+    const { out, tap, advance } = setup({ settings: { disableHaptics: true } });
+    tap(350); advance(100); tap(350);
+    eq(out.buzz, 0);
+  },
+};
+
+function ok(c, m) { if (!c) throw new Error(m || "expected true"); }
+function eq(a, b, m) {
+  const x = JSON.stringify(a), y = JSON.stringify(b);
+  if (x !== y) throw new Error(`${m ? m + ": " : ""}got ${x}, want ${y}`);
+}
+
+const lines = [];
+let failed = 0;
+for (const [name, fn] of Object.entries(tests)) {
+  try { fn(); lines.push(`PASS ${name}`); }
+  catch (e) { failed++; lines.push(`FAIL ${name}: ${e.message}`); }
+}
+lines.push(failed ? `${failed} FAILED` : "ALL PASSED");
+document.getElementById("out").textContent = lines.join("\n");
+</script>
+</body></html>

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -218,6 +219,13 @@ class RealMediaTests(unittest.TestCase):
         ff(*src, "-c:v", "libx264", "-g", "50", "-movflags", "+faststart", cls.path("ok.mp4"))
         ff(*src, "-c:v", "mpeg4", "-q:v", "5", cls.path("ok.mkv"))
         ff("-f", "lavfi", "-i", "sine", "-t", "5", "-c:a", "aac", cls.path("audio.m4a"))
+        # Fixed "random" bytes: fresh os.urandom() now and then looks enough like a
+        # media stream that ffmpeg calls the file truncated rather than unreadable.
+        rng = random.Random(20261222)
+
+        def noise(n: int) -> bytes:
+            return bytes(rng.getrandbits(8) for _ in range(n))
+
         data = open(cls.path("ok.mp4"), "rb").read()
         with open(cls.path("truncated.mp4"), "wb") as f:
             f.write(data[: len(data) * 6 // 10])
@@ -226,9 +234,9 @@ class RealMediaTests(unittest.TestCase):
             f.write(data[:cut] + b"\0" * (len(data) - cut))
         with open(cls.path("garbage_middle.mp4"), "wb") as f:
             a, b = len(data) * 45 // 100, len(data) * 55 // 100
-            f.write(data[:a] + os.urandom(b - a) + data[b:])
+            f.write(data[:a] + noise(b - a) + data[b:])
         with open(cls.path("random.mp4"), "wb") as f:
-            f.write(os.urandom(200_000))
+            f.write(noise(200_000))
 
     @classmethod
     def tearDownClass(cls) -> None:
