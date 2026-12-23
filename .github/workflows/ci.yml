@@ -18,9 +18,9 @@ jobs:
         # 3.8 is the oldest runtime the plugins support (older Stash images).
         python-version: ["3.8", "3.10", "3.12", "3.14"]
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # setup-uv rather than setup-python: the runner image no longer offers 3.8.
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
       - name: Install ffmpeg (media_health tests decode real video)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - name: Run each plugin's unit tests
@@ -36,8 +36,8 @@ jobs:
     name: mypy --strict
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
       - name: Install mypy
@@ -51,10 +51,10 @@ jobs:
     name: build plugin source
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # versions and dates come from git history
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
       - run: python scripts/build_index.py _site
