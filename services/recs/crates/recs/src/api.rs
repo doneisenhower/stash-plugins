@@ -314,17 +314,32 @@ async fn play(
 #[derive(Deserialize)]
 struct EnqueueRequest {
     queue_id: uuid::Uuid,
+    #[serde(default)]
     positions: Vec<i32>,
+    /// Add the rest of the queue instead of `positions` (switching what plays next).
+    #[serde(default)]
+    rest: bool,
     /// The Stash queue the browser is playing, from its `qs` parameters.
     #[serde(default)]
     current: Vec<i32>,
+    /// Index of the playing scene in `current`.
+    #[serde(default)]
+    index: Option<usize>,
+    /// Scenes queued by hand this session.
+    #[serde(default)]
+    picked: Vec<i32>,
+    #[serde(default)]
+    place: crate::queues::Place,
 }
 
 async fn enqueue(
     State(s): State<AppState>,
     Json(req): Json<EnqueueRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    if req.positions.len() > crate::queues::QUEUE_URL_LIMIT || req.current.len() > 1000 {
+    if req.positions.len() > crate::queues::QUEUE_URL_LIMIT
+        || req.current.len() > 1000
+        || req.picked.len() > 1000
+    {
         return Err(ApiError(
             StatusCode::PAYLOAD_TOO_LARGE,
             "too many scenes".into(),
@@ -336,8 +351,17 @@ async fn enqueue(
         &snap,
         s.stash.as_ref(),
         req.queue_id,
-        &req.positions,
-        &req.current,
+        if req.rest {
+            crate::queues::Pick::Rest
+        } else {
+            crate::queues::Pick::Positions(&req.positions)
+        },
+        &crate::queues::Playing {
+            current: &req.current,
+            index: req.index,
+            picked: &req.picked,
+            place: req.place,
+        },
     )
     .await
     .map_err(queue_error)?;

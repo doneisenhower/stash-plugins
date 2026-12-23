@@ -131,22 +131,75 @@
   // ------------------------------------------------------------------ previews
 
   const touch = window.matchMedia("(hover: none)").matches;
-  // On touch screens, the card crossing the middle of the screen plays its preview.
+  // On touch screens, the card nearest the middle of the screen plays its preview.
+  // The observer only narrows the field to cards near the middle; which one plays is
+  // decided by where they actually are. Shelf rows show the next card peeking in from
+  // the side, and the observer can't tell a card in full view from one barely showing.
+  const PREVIEW_SETTLE_MS = 150; // don't start previews for cards flying past
+  const PEEK_MAX = 0.6; // a card less visible than this across is only peeking in
+  const candidates = new Set();
   let centred = null;
+  let pickFrame = 0;
+  let settleTimer = null;
   const centreObserver = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
-        if (e.isIntersecting) setCentred(e.target);
-        else if (centred === e.target) setCentred(null);
+        if (e.isIntersecting) candidates.add(e.target);
+        else candidates.delete(e.target);
       }
+      schedulePick();
     },
-    { rootMargin: "-45% 0px -45% 0px" },
+    { rootMargin: "-30% 0px -30% 0px" },
   );
-  function setCentred(el) {
-    if (centred === el) return;
-    if (centred) centred.dispatchEvent(new CustomEvent("recs-preview", { detail: false }));
-    centred = el;
-    if (el) el.dispatchEvent(new CustomEvent("recs-preview", { detail: true }));
+  // Swiping a shelf sideways, or scrolling with two cards near the middle, changes the
+  // pick without crossing the observer's lines.
+  document.addEventListener("scroll", () => {
+    if (candidates.size) schedulePick();
+  }, { capture: true, passive: true });
+
+  function schedulePick() {
+    if (!pickFrame) pickFrame = requestAnimationFrame(pick);
+  }
+
+  /** The candidate nearest the middle of the visible screen, skipping peeking cards. */
+  function pick() {
+    pickFrame = 0;
+    const covered = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--recs-bottom")) || 0;
+    const midY = (window.innerHeight - covered) / 2;
+    const midX = window.innerWidth / 2;
+    let best = null;
+    let bestScore = Infinity;
+    for (const el of candidates) {
+      if (!el.isConnected) {
+        candidates.delete(el);
+        continue;
+      }
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const row = el.closest(".recs-row");
+      const clip = row ? row.getBoundingClientRect() : { left: 0, right: window.innerWidth };
+      const left = Math.max(r.left, clip.left, 0);
+      const right = Math.min(r.right, clip.right, window.innerWidth);
+      if ((right - left) / r.width < PEEK_MAX) continue;
+      // Up and down first; across only settles a row with several cards in full view.
+      const score = Math.abs((r.top + r.bottom) / 2 - midY) + Math.abs((left + right) / 2 - midX) / 1000;
+      if (score < bestScore) {
+        bestScore = score;
+        best = el;
+      }
+    }
+    clearTimeout(settleTimer);
+    if (best === centred) return;
+    if (centred) setPreviewing(centred, false); // stop at once
+    centred = null;
+    if (best) settleTimer = setTimeout(() => {
+      centred = best;
+      setPreviewing(best, true);
+    }, PREVIEW_SETTLE_MS);
+  }
+
+  function setPreviewing(el, on) {
+    el.dispatchEvent(new CustomEvent("recs-preview", { detail: on }));
   }
 
   // On phones Stash moves its navbar to the bottom of the screen: keep Play all above it.
@@ -172,6 +225,12 @@
     return hh ? `${hh}:${String(mm).padStart(2, "0")}:${ss}` : `${mm}:${ss}`;
   }
 
+  function ordinal(n) {
+    const tens = n % 100;
+    const suffix = tens >= 11 && tens <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] || "th";
+    return `${n}${suffix}`;
+  }
+
   function Card({ item, queueId, onPlay, onDislike, onQueue }) {
     const ref = useRef(null);
     const [preview, setPreview] = useState(false);
@@ -189,8 +248,10 @@
         clearTimeout(seenTimers.get(el));
         if (touch) {
           centreObserver.unobserve(el);
+          candidates.delete(el);
           el.removeEventListener("recs-preview", onPreview);
           if (centred === el) centred = null;
+          schedulePick();
         }
       };
     }, []);
@@ -202,7 +263,7 @@
     const hover = touch ? {} : { onMouseEnter: () => setPreview(true), onMouseLeave: () => setPreview(false) };
 
     return h("li", {
-      className: "recs-card" + (item.is_explore ? " recs-explore" : ""),
+      className: "recs-card" + (item.is_explore ? " recs-explore" : "") + (preview ? " recs-previewing" : ""),
       ref,
       "data-queue-id": queueId,
       "data-position": item.position,
@@ -232,7 +293,7 @@
         h("div", { className: "recs-card-actions" },
           onQueue ? h("button", {
             type: "button", className: "recs-icon-btn recs-add", onClick: () => onQueue(item),
-            "aria-label": "Add to queue", title: "Add to queue",
+            "aria-label": "Play next", title: "Play next",
           }, "+") : null,
           h("button", {
             type: "button", className: "recs-icon-btn recs-dislike", onClick: () => onDislike(item),
@@ -263,6 +324,40 @@
     params.set("continue", "true");
     return `${location.pathname}?${params.toString()}`;
   }
+
+  /** Where the playing scene is in Stash's queue, for `enqueue`: the queue (or the scene
+   * alone, to start one) and the scene's index in it. */
+  function playingIn(location, sceneId) {
+    const ids = stashQueue(location).ids;
+    const id = Number(sceneId);
+    if (!ids.length) return { current: [id], index: 0 };
+    const i = ids.indexOf(id);
+    return { current: ids, index: i >= 0 ? i : null };
+  }
+
+  const fromSession = (key, fallback) => {
+    try {
+      return JSON.parse(sessionStorage.getItem(key)) || fallback;
+    } catch (e) {
+      return fallback;
+    }
+  };
+  const toSession = (key, value) => sessionStorage.setItem(key, JSON.stringify(value));
+
+  // Scenes queued with ＋ this session. The service lines each new one up behind those
+  // still waiting right after the playing scene, so they play in the order queued.
+  const PICKED_KEY = "recsPicked";
+  const picked = () => fromSession(PICKED_KEY, []);
+  const setPicked = (ids) => toSession(PICKED_KEY, ids.slice(-200));
+
+  // Which recs list feeds the queue after the playing scene ("active"), and the one it
+  // replaced ("other"), so Up next can switch between them. Each is
+  // {key, queueId, label, ids}; `ids` is the Stash queue it was put in.
+  const FEEDS_KEY = "recsFeeds";
+  const feeds = () => fromSession(FEEDS_KEY, { active: null, other: null });
+  const setFeeds = (f) => toSession(FEEDS_KEY, f);
+  /** A feed belongs to the queue playing now if any of its scenes are still in it. */
+  const feedLive = (feed, ids) => !!feed && Array.isArray(feed.ids) && feed.ids.some((id) => ids.includes(id));
 
   /** Stash reads `continue` only when the page opens; its Queue tab checkbox is the
    * switch after that. Turning it on changes no data, only this page's playback. */
@@ -324,14 +419,20 @@
       timer.current = setTimeout(() => setToast(null), ms || UNDO_MS);
     };
 
-    const play = async (queueId, position) => {
+    /** `feed` ({key, label}) names the list, so Up next can offer to switch back to it. */
+    const play = async (queueId, position, feed) => {
       if (starting) return;
       setStarting(true);
       try {
         await flush();
         const link = await op("play", { queue_id: queueId, position });
-        if (link && link.url) history.push(link.url);
-        else show({ text: (link && link.message) || "Nothing to play." });
+        if (link && link.url) {
+          if (feed) {
+            const ids = new URL(link.url, document.baseURI).searchParams.getAll("qs").map(Number);
+            setFeeds({ active: Object.assign({}, feed, { queueId, ids }), other: null });
+          }
+          history.push(link.url);
+        } else show({ text: (link && link.message) || "Nothing to play." });
       } catch (e) {
         show({ text: `Could not start playback: ${e.message}` });
       } finally {
@@ -371,33 +472,77 @@
       show(t, chips.length ? LESS_OF_MS : UNDO_MS);
     };
 
-    /** Appends queue rows to the Stash queue playing on this page, or starts one with
-     * the current scene first. The service checks every scene still exists. */
-    const enqueue = async (queueId, items, currentSceneId) => {
+    /** Adds queue rows to the Stash queue playing on this page, or starts one with the
+     * current scene first. `next`: they play next, after anything else queued that way;
+     * otherwise at the end. The service places them and checks every scene still exists. */
+    const enqueue = async (queueId, items, currentSceneId, next) => {
       if (!items.length) return;
       const before = location.pathname + location.search;
-      const playing = stashQueue(location).ids;
-      const current = playing.length ? playing : [Number(currentSceneId)];
+      const pickedBefore = picked();
+      const where = playingIn(location, currentSceneId);
       try {
         await flush();
-        const res = await op("enqueue", { queue_id: queueId, positions: items.map((i) => i.position), current });
+        const res = await op("enqueue", Object.assign({
+          queue_id: queueId, positions: items.map((i) => i.position),
+          picked: pickedBefore, place: next ? "next" : "end",
+        }, where));
         if (!res || !res.scene_ids || !res.scene_ids.length) {
           show({ text: "None of these scenes exist any more." });
           return;
         }
         history.replace(withQueue(location, res.scene_ids));
         ensureContinue();
+        const undo = { label: "Undo", run: () => { history.replace(before); setPicked(pickedBefore); setToast(null); } };
+        if (next) {
+          const ids = items.map((i) => i.scene_id);
+          setPicked(pickedBefore.filter((id) => !ids.includes(id)).concat(ids));
+          const n = res.plays_in;
+          show({
+            text: n === 1 ? "Playing next" : n ? `Plays ${ordinal(n)} in the queue` : "Already in the queue",
+            action: n ? undo : null,
+          });
+          return;
+        }
         const n = res.added;
         show({
-          text: n ? `Added ${n === 1 ? "1 scene" : `${n} scenes`} to the queue` : "Already in the queue",
-          action: n ? { label: "Undo", run: () => { history.replace(before); setToast(null); } } : null,
+          text: n ? `Added ${n === 1 ? "1 scene" : `${n} scenes`} to the end of the queue` : "Already in the queue",
+          action: n ? undo : null,
         });
       } catch (e) {
         show({ text: `Could not add to the queue: ${e.message}` });
       }
     };
 
-    return { play, dislike, enqueue, starting, toast: h(Toast, { toast }) };
+    /** Makes `target` ({key, queueId, label}) what plays after the current scene and
+     * anything queued with ＋. The list that was there carries on after it. */
+    const switchTo = async (target, currentSceneId) => {
+      const before = location.pathname + location.search;
+      const feedsBefore = feeds();
+      const where = playingIn(location, currentSceneId);
+      try {
+        await flush();
+        const res = await op("enqueue", Object.assign({
+          queue_id: target.queueId, rest: true, picked: picked(), place: "next",
+        }, where));
+        if (!res || !res.scene_ids || !res.scene_ids.length) {
+          show({ text: "None of these scenes exist any more." });
+          return;
+        }
+        const was = [feedsBefore.active, feedsBefore.other]
+          .find((f) => feedLive(f, where.current) && f.key !== target.key) || null;
+        setFeeds({ active: Object.assign({}, target, { ids: res.scene_ids }), other: was });
+        history.replace(withQueue(location, res.scene_ids));
+        ensureContinue();
+        show({
+          text: `Up next: ${target.label}`,
+          action: { label: "Undo", run: () => { history.replace(before); setFeeds(feedsBefore); setToast(null); } },
+        });
+      } catch (e) {
+        show({ text: `Could not change what plays next: ${e.message}` });
+      }
+    };
+
+    return { play, dislike, enqueue, switchTo, starting, toast: h(Toast, { toast }) };
   }
 
   const without = (q, item) => Object.assign({}, q, { items: q.items.filter((i) => i.position !== item.position) });
@@ -435,11 +580,12 @@
   }
 
   /** A list (Up next) or grid (For You) with infinite scroll, under a header with its actions. */
-  function QueueList({ load, emptyText, grid, title, sceneId }) {
+  /** `feedLabel` names this list if it ends up feeding the queue ("Similar to X"). */
+  function QueueList({ load, emptyText, grid, title, sceneId, feedLabel }) {
     useEffect(placeAboveNavbar, []);
     const location = useLocation();
     const { queue, setQueue, error, more, loadingMore } = useQueue(load);
-    const { play, dislike, enqueue, starting, toast } = useActions();
+    const { play, dislike, enqueue, switchTo, starting, toast } = useActions();
     // On a scene page, work with Stash's queue: hide what it already holds, and offer
     // to add to it (unless it's a filter queue, which only takes whole pages).
     const stash = sceneId ? stashQueue(location) : null;
@@ -465,29 +611,54 @@
     if (!queue.items.length) return h("div", null, head(), h("div", { className: "recs-message" }, emptyText));
 
     const onDislike = (item) => dislike(item, () => setQueue((q) => without(q, item)), () => setQueue((q) => withBack(q, item)));
-    const visible = queue.items.filter((i) => !queued.has(i.scene_id));
+    const feed = { key: sceneId ? `similar:${sceneId}` : `q:${queue.queue_id}`, label: feedLabel || title || "Recommendations" };
+    const onPlay = (pos) => play(queue.queue_id, pos, feed);
+
+    // On a scene page: which list plays after this scene, this one or the one before.
+    let then = null;
+    let feeding = false;
+    if (canQueue) {
+      const f = feeds();
+      const mine = Object.assign({ queueId: queue.queue_id }, feed);
+      feeding = feedLive(f.active, stash.ids) && f.active.key === mine.key;
+      const other = [f.active, f.other].find((x) => feedLive(x, stash.ids) && x.key !== mine.key) || null;
+      const option = (target, on, label, fixed) => h("button", {
+        type: "button", className: "recs-seg-btn" + (fixed ? " recs-seg-fixed" : ""), "aria-pressed": on ? "true" : "false",
+        onClick: on ? undefined : () => switchTo(target, sceneId), title: target.label,
+      }, label);
+      then = h("div", { className: "recs-then" },
+        h("span", { className: "recs-then-label" }, "Then play"),
+        h("div", { className: "recs-seg", role: "group", "aria-label": "What plays after this scene" },
+          other ? option(other, other === f.active, other.label) : null,
+          option(mine, feeding, "Similar to this", true)));
+    }
+
+    // Scenes already queued are hidden, unless this list is what the queue is playing:
+    // then ＋ still moves one up to play next.
+    const visible = feeding ? queue.items : queue.items.filter((i) => !queued.has(i.scene_id));
     const hidden = queue.items.length - visible.length;
-    const onQueue = canQueue ? (item) => enqueue(queue.queue_id, [item], sceneId) : null;
+    const onQueue = canQueue ? (item) => enqueue(queue.queue_id, [item], sceneId, true) : null;
     const actions = h(React.Fragment, null,
       canQueue && visible.length
         ? h("button", {
           type: "button", className: "recs-pill recs-queue-all",
-          onClick: () => enqueue(queue.queue_id, visible, sceneId),
-          title: "Add these to the queue, after what's playing",
+          onClick: () => enqueue(queue.queue_id, visible, sceneId, false),
+          title: "Add these to the end of the queue",
         }, "+ Queue all")
         : null,
       h("button", {
         type: "button", className: "recs-pill recs-pill-primary recs-play-all", disabled: starting,
-        onClick: () => play(queue.queue_id, visible.length ? visible[0].position : 0),
+        onClick: () => onPlay(visible.length ? visible[0].position : 0),
         title: canQueue ? "Replace the queue with these" : "Play these in order",
       }, starting ? "Starting…" : "▶︎ Play all"));
     const note = hidden ? `${hidden === 1 ? "1 scene is" : `${hidden} scenes are`} already in the queue` : null;
     return h("div", { className: "recs-queue" },
       head(actions, note),
+      then,
       h("ol", { className: "recs-list" + (grid ? " recs-grid" : "") },
         visible.map((item) => h(Card, {
           key: item.position, item, queueId: queue.queue_id,
-          onPlay: (pos) => play(queue.queue_id, pos), onDislike, onQueue,
+          onPlay, onDislike, onQueue,
         }))),
       queue.next_offset != null ? h("div", { ref: sentinel, className: "recs-message" }, loadingMore ? "Loading…" : "") : null,
       toast);
@@ -505,6 +676,12 @@
 
   // ------------------------------------------------------------------ scene page: "Up next"
 
+  /** What Stash shows for a scene: its title, or else its file name. */
+  function sceneName(scene) {
+    const path = scene.files && scene.files[0] && scene.files[0].path;
+    return scene.title || (path ? path.split(/[\\/]/).pop() : `scene ${scene.id}`);
+  }
+
   function UpNext({ scene }) {
     const load = useCallback(
       () => hideVr().then((hide) => op("related", { scene_id: Number(scene.id), limit: 100, page: PAGE, explain: debug(), hide_vr: hide })),
@@ -513,6 +690,7 @@
     return h("div", { className: "recs-up-next" },
       h(QueueList, {
         load, sceneId: scene.id, title: "Similar scenes",
+        feedLabel: `Similar to ${sceneName(scene)}`,
         emptyText: "Nothing similar yet. Add tags, performers or a studio to this scene and it will find matches.",
       }));
   }
@@ -586,15 +764,17 @@
     useEffect(() => setQueue(shelf), [shelf]);
     if (!queue.items.length) return null;
     const onDislike = (item) => dislike(item, () => setQueue((q) => without(q, item)), () => setQueue((q) => withBack(q, item)));
+    const feed = { key: `q:${queue.queue_id}`, label: `For You · ${queue.title}` };
+    const onPlay = (pos) => play(queue.queue_id, pos, feed);
     return h("section", { className: `recs-shelf recs-shelf-${queue.surface}` },
       h("div", { className: "recs-section-head" },
         h("div", { className: "recs-section-titles" }, shelfTitle(queue)),
         h("div", { className: "recs-section-actions" },
-          h("button", { type: "button", className: "recs-pill", onClick: () => play(queue.queue_id, 0) }, "▶︎ Play all"))),
+          h("button", { type: "button", className: "recs-pill", onClick: () => onPlay(0) }, "▶︎ Play all"))),
       h("ol", { className: "recs-list recs-row" },
         queue.items.map((item) => h(Card, {
           key: item.position, item, queueId: queue.queue_id,
-          onPlay: (pos) => play(queue.queue_id, pos), onDislike,
+          onPlay, onDislike,
         }))),
       toast);
   }
@@ -652,6 +832,7 @@
           h(QueueList, {
             key: home.feed.queue_id, load: loadFeed, grid: true,
             title: home.shelves.length ? "More for you" : "Picked for you",
+            feedLabel: `For You · ${home.shelves.length ? "More for you" : "Picked for you"}`,
             emptyText: "Nothing to recommend yet. Play a few scenes and come back.",
           })));
     }

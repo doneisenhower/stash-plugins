@@ -3,7 +3,7 @@
 Personal recommendations inside Stash:
 
 - **For You**, in Stash's navbar: shelves (Continue watching, Because you watched…, New this week, More with your favourite performer, Rated highly but never finished, Quick ones, Watch again; each only when it has enough to show) above a feed of unplayed scenes picked from what you've enjoyed. About 15% of the feed is deliberately "something different". If you installed Stash as an app, it opens here.
-- **Up next**, a tab on every scene page, with scenes like the one you're watching. It works with Stash's own queue: **＋** adds a scene after what's playing, **Queue all** adds them all, and scenes already queued are hidden. Tapping a card or **Play all** starts a new queue from there.
+- **Up next**, a tab on every scene page, with scenes like the one you're watching. It works with Stash's own queue: **＋** makes a scene play next (tap several and they play in the order you tapped), **Queue all** adds them all to the end, and scenes already queued are hidden. **Then play** switches what follows the current scene between the list you started from (a For You shelf, say) and "Similar to this"; the list it replaces carries on after the new one, and scenes you added with **＋** stay in front. Tapping a card or **Play all** starts a new queue from there.
 
 Every card says why it's there ("Like …", "With …", "Tagged …", "Often watched together"), and **✕** removes it, with an undo. The undo bar also offers **less of** the scene's studio, performers or most specific tags: pick any, and scenes with them sink everywhere. For You lists what you've marked ("Showing less of …"), where a tap takes it back.
 
