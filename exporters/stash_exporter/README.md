@@ -4,10 +4,14 @@ A Prometheus exporter for [Stash](https://github.com/stashapp/stash). It reads S
 
 - **Library:** scenes, size, duration, images, galleries, performers, studios, groups, tags and play counts.
 - **Tags:** scene counts for the child tags of chosen parent tags, such as media-health's `Corrupt` reasons or stash-qbt's `Tracker` tags.
-- **Jobs:** the queue by status, the running job's progress and age, and how long each kind of task took to finish.
+- **Library health:** scenes missing a cover, phash, studio, performers, tags, title or date; unorganized scenes; phash duplicates.
+- **Library shape:** scene counts and sizes by resolution and by video codec.
+- **Activity:** scenes added and played in the last day, week and month.
+- **Jobs:** the queue by status, the running job's progress and age, how long each kind of task took to finish, and when each last succeeded.
+- **Stash's log:** entries by level, so error spikes show up.
 - **Stash API performance:** latency histograms per request, and error counts.
 
-It runs as its own container, because Stash plugins can't add HTTP endpoints to Stash. It only uses the Python standard library.
+It runs as its own container, because Stash plugins can't add HTTP endpoints to Stash. It's a single static Rust binary in an image of under 5 MB, and idles at a few MB of memory.
 
 ## Run it
 
@@ -48,7 +52,8 @@ The exporter caches each collection for `CACHE_SECONDS` (30 s by default), so a 
 | `TAG_PARENTS` | `Corrupt` | Comma-separated parent tags; their child tags get scene counts |
 | `CACHE_SECONDS` | `30` | Reuse a collection for scrapes within this window; `0` turns caching off |
 | `TIMEOUT_SECONDS` | `10` | Timeout for each request to Stash |
-| `JOB_POLL_SECONDS` | `5` | How often to check Stash's job queue for task durations; `0` turns that off |
+| `JOB_POLL_SECONDS` | `5` | How often to check Stash's job queue (for task durations) and its log; `0` turns that off, and the log is then read at each scrape |
+| `LIBRARY_SECONDS` | `300` | How often to refresh the library health, resolution, codec and activity counts |
 | `LOG_LEVEL` | `info` | `debug` also logs every scrape and finished job |
 
 ## Metrics
@@ -68,59 +73,57 @@ The exporter caches each collection for `CACHE_SECONDS` (30 s by default), so a 
 | `stash_job_running_seconds` | gauge | How long the current job has been running |
 | `stash_job_duration_seconds{type}` | histogram | Run time of finished jobs, by type (`Scanning`, `Generating`, `plugin: <task name>`, …) |
 | `stash_jobs_finished_total{type,status}` | counter | Jobs that left the queue: finished, failed, cancelled or unknown |
-| `stash_request_duration_seconds{request}` | histogram | Latency of the exporter's requests to Stash: `stats`, `version`, `jobs`, `tags`, `healthz` |
+| `stash_job_last_success_timestamp_seconds{type}` | gauge | When a job of that type last finished successfully (Unix time) |
+| `stash_scenes_missing{what}` | gauge | Scenes without a `cover`, `phash`, `studio`, `performers`, `tags`, `title` or `date` |
+| `stash_scenes_unorganized` | gauge | Scenes not marked organized |
+| `stash_scenes_duplicated` | gauge | Scenes with an exact phash duplicate |
+| `stash_scenes_by_resolution{resolution}`, `stash_scenes_by_resolution_size_bytes{resolution}` | gauge | Scenes and their size per resolution: `144p` … `1080p`, `1440p`, `4k` … `8k`, `huge` |
+| `stash_scenes_by_codec{codec}`, `stash_scenes_by_codec_size_bytes{codec}` | gauge | Scenes and their size per video codec: `h264`, `hevc`, `av1`, `vp9`, …, and `other` |
+| `stash_scenes_added_recently{window}`, `stash_scenes_played_recently{window}` | gauge | Scenes added, and scenes played, in the last `1d`, `7d` or `30d` |
+| `stash_log_entries_total{level}` | counter | Entries in Stash's log: trace, debug, info, progress, warning, error |
+| `stash_request_duration_seconds{request}` | histogram | Latency of the exporter's requests to Stash: `stats`, `version`, `jobs`, `tags`, `healthz`, `library`, `logs` |
 | `stash_request_errors_total{request}` | counter | Failed requests |
 | `stash_scrape_duration_seconds` | gauge | Time one collection took |
 | `stash_exporter_build_info{version}` | gauge | The exporter's version |
 
 Some notes:
 - **If Stash is unreachable**, or the API key is wrong, `/metrics` still answers with `stash_up 0`, and the log says why.
-- **Task durations** are recorded for jobs that finish while the exporter is running. A background thread checks Stash's job queue every few seconds. Stash keeps its last 10 finished jobs available, so jobs that start and end between two checks are counted too. Counters and histograms start from zero when the exporter restarts, which `rate()` and `increase()` handle.
+- **Task durations** are recorded for jobs that finish while the exporter is running. A background task checks Stash's job queue every few seconds. Stash keeps its last 10 finished jobs available, so jobs that start and end between two checks are counted too. Counters and histograms start from zero when the exporter restarts, which `rate()` and `increase()` handle. The same goes for `stash_job_last_success_timestamp_seconds`, which only knows jobs seen since startup: query it with `max_over_time(…[30d])`, as the dashboard does.
+- **Library counts** cost one batched query, which Stash answers from its database in milliseconds, but the exporter only refreshes them every `LIBRARY_SECONDS`. They don't affect `stash_up`: if that query fails, the last counts stay.
+- **Log counts** start at the exporter's start and only count new entries. Stash keeps a limited buffer of recent entries, so set `JOB_POLL_SECONDS` short enough that a burst doesn't overflow it between checks; the default is fine.
 - **The `stats` request** aggregates over the whole library, so its latency follows your database's speed. The other requests are cheap.
 - **Per-tracker counts** need stash-qbt's **Group under parent tags** setting, so tracker tags sit under a `Tracker` parent tag. Then add `Tracker` to `TAG_PARENTS`.
 
 ## Grafana dashboard
 
 Import [`grafana-dashboard.json`](grafana-dashboard.json) (Dashboards → New → Import) and pick your Prometheus data source. It has these rows:
-- an overview;
-- library growth;
-- corrupt scenes by reason;
-- jobs: the queue, the running job's progress, the oldest running job, average duration by type, and jobs finished per day;
-- Stash API latency: p50 and p95 per request, plus errors;
-- the Stash container's CPU, memory and disk I/O;
-- a table of the other tag groups.
+- **Status:** Stash up, its version, time since the last scan and generate, jobs waiting, and errors in Stash's log today;
+- **Library:** totals, growth, space by resolution and scenes by codec;
+- **Health:** corrupt, unorganized, duplicate and untagged scenes, scenes missing a phash, cover or other metadata, corrupt scenes by reason, and the other tag groups;
+- **Activity:** scenes added, plays and watch time per day;
+- **Jobs:** the queue, what's running, time since each kind of job last succeeded, typical run times and jobs per day;
+- **Stash responsiveness:** latency of the library stats query, warnings and errors in Stash's log, and failed requests.
 
-The **container row** uses cAdvisor metrics, so it shows "No data" unless Prometheus scrapes cAdvisor. Set the dashboard's `container` variable to your Stash container's name. A minimal cAdvisor service:
+## Upgrading from 0.1 (Python)
 
-```yaml
-  cadvisor:
-    image: gcr.io/cadvisor/cadvisor:latest
-    restart: unless-stopped
-    privileged: true
-    volumes:
-      - /:/rootfs:ro
-      - /var/run:/var/run:ro
-      - /sys:/sys:ro
-      - /var/lib/docker/:/var/lib/docker:ro
-```
-
-Then scrape it, for example with the target `cadvisor:8080`.
+Every 0.1 series keeps its name, labels and meaning, so history carries over. The image keeps port 9877, the same environment variables and user ID 10001, so a key file mounted for 0.1 stays readable. The image has no shell; its healthcheck is `stash-exporter --healthcheck`. It's built for amd64 only.
 
 ## Run without Docker
 
 ```sh
-STASH_URL=http://localhost:9999 STASH_API_KEY=... python3 stash_exporter.py
+cargo build --release
+STASH_URL=http://localhost:9999 STASH_API_KEY=... ./target/release/stash-exporter
 curl -s localhost:9877/metrics
 ```
 
-It needs Python 3.8 or newer.
-
 ## Tests
 
-From this folder: `python3 -m unittest discover tests`. The tests cover:
+From this folder: `cargo test`. The tests cover:
 - the exposition format, checked line by line;
-- collection against a fake Stash;
+- collection against a fake Stash, including Stash being down and the library cache;
 - the job tracker, including jobs that finish between checks and a Stash restart;
+- the library queries, and their fallback to one query per count if Stash rejects the batch;
+- log counting;
 - request timing;
-- the HTTP server and its cache;
+- the HTTP server, its cache and the healthcheck;
 - configuration.
