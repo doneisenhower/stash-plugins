@@ -11,7 +11,7 @@
   <div class="vjs-text-track-display"></div>
   <div class="vjs-control-bar"><button class="vjs-play-control">play</button></div>
   <div class="vjs-big-button-group" style="position:absolute;inset:100px 0;display:flex;justify-content:space-around">
-    <button class="vjs-seek-button vjs-control vjs-button">back</button><button class="vjs-big-play-pause-button vjs-control vjs-button">play</button>
+    <button class="vjs-seek-button vjs-control vjs-button">back</button><button class="vjs-big-play-pause-button vjs-control vjs-button">play</button><button class="vjs-seek-button vjs-control vjs-button">fwd</button>
   </div>
 </div>
 <script>
@@ -71,24 +71,55 @@ root.player = fake;
   const hud = root.querySelector(".pg-hud");
   check(hud.classList.contains("pg-show") && hud.textContent === "+10s", `HUD shows "${hud.textContent}"`);
   check(fake.active === false, "controls are hidden after the skip");
+  const clear = (what) => {
+    const h = hud.getBoundingClientRect();
+    const hits = [...root.querySelectorAll(".vjs-big-button-group button")]
+      .filter((b) => { const k = b.getBoundingClientRect(); return h.bottom > k.top && h.top < k.bottom && h.right > k.left && h.left < k.right; });
+    check(hits.length === 0, `the ${what} readout stays clear of Stash's big buttons (bottom ${Math.round(h.bottom - r.top)}px)`);
+  };
+  clear("skip");
 
-  await wait(800);
+  await wait(1100);
   const btn = root.querySelector(".vjs-play-control");
   tapAt(btn, 370, 280); await wait(60); const onBar = tapAt(btn, 370, 280);
   check(!onBar.defaultPrevented && fake.time === 110, "taps on the control bar are left alone");
-  await wait(800);
+  await wait(1100);
   const big = root.querySelector(".vjs-seek-button");
   tapAt(big, 20, 150); await wait(60); const onBig = tapAt(big, 20, 150);
   check(!onBig.defaultPrevented && fake.time === 110, "taps on Stash's big buttons are left alone");
   const group = root.querySelector(".vjs-big-button-group");
-  await wait(800);
+  await wait(1100);
   tapAt(group, 390, 150); await wait(60); const gap = tapAt(group, 390, 150);
   check(gap.defaultPrevented && fake.time === 120, "the space between the big buttons is picture");
-  await wait(800);
+  await wait(1100);
   let bigClicks = 0; big.addEventListener("click", () => bigClicks++);
   tapAt(video, 20, 150); await wait(60);
   const second = tapAt(big, 20, 150);
   check(second.defaultPrevented && fake.time === 110, `a second tap landing on Stash's big button completes our double-tap (time ${fake.time})`);
+
+  // Video.js components report activity from touchstart until touchend/touchcancel
+  // (Component#enableTouchActivity). Stash's big button group is one: a double-tap
+  // whose second tap lands there must not leave that running, or the controls latch.
+  await wait(1100);
+  let holding = 0, starts = 0;
+  group.addEventListener("touchstart", () => { holding++; starts++; });
+  const letGo = () => { holding = 0; };
+  group.addEventListener("touchend", letGo);
+  group.addEventListener("touchcancel", letGo);
+  tapAt(video, 370, 150); await wait(60);
+  const onFwd = tapAt(big, 370, 150);
+  check(onFwd.defaultPrevented && fake.time === 120, `double-tap right finishing on a big button skips (time ${fake.time})`);
+  check(starts === 0 && holding === 0, "and video.js's big buttons never start holding the controls up");
+  await wait(100);
+  const streak = tapAt(big, 370, 150);
+  check(streak.defaultPrevented && fake.time === 130 && holding === 0, `streak taps on a big button don't latch either (time ${fake.time})`);
+  await wait(1100);
+  // A swipe that starts on a component: its touchstart reaches video.js, so the
+  // swallowed touchend is replaced by a touchcancel.
+  fire(group, "touchstart", 200, 150);
+  for (let x = 210; x <= 300; x += 30) fire(group, "touchmove", x, 150);
+  const swipeEnd = fire(group, "touchend", 300, 150);
+  check(swipeEnd.defaultPrevented && starts === 1 && holding === 0, "a swipe from a component lets video.js stop holding the controls");
 
   // Volume swipe in fullscreen.
   fire(video, "touchstart", 350, 250);
@@ -96,6 +127,7 @@ root.player = fake;
   for (let y = 240; y >= 100; y -= 20) moved = fire(video, "touchmove", 350, y);
   check(moved.defaultPrevented, "swipe moves are prevented");
   check(fake.vol > 0.5, `volume went up (${fake.vol.toFixed(2)})`);
+  clear("volume");
   fire(video, "touchend", 350, 100);
 
   // Brightness is off by default: the left half is volume too.

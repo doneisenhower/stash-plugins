@@ -8,7 +8,7 @@ VLC-style touch gestures for Stash's video player (tested against Stash v0.32). 
 |---|---|
 | Swipe **up or down** | Volume. With **Volume boost** on, it goes up to 200% for quiet videos. |
 | Swipe **left or right** | Seek. Shows where you'll land while you drag, and jumps there when you let go. A swipe across the whole player covers 90 s. |
-| **Double-tap** the right or left third | Forward or back 10 s. Keep tapping to add 10 s more each time. |
+| **Double-tap** the right or left third | Forward or back 10 s. Keep tapping anywhere on that half to add 10 s more each time, or tap the other half to turn back. |
 | **Double-tap** the middle | Play or pause |
 | **Press and hold** | Plays at 2× while you hold |
 
@@ -19,7 +19,7 @@ Two more, off unless you turn them on in settings:
 | Swipe up or down on the **left** half (**Brightness swipe**) | Brightness instead of volume: dims the picture, or brightens it up to 150% |
 | **Pinch** out or in (**Pinch to zoom**) | Zoom to fill the screen (crops the edges) or fit the whole picture |
 
-A small readout shows what each gesture is doing. Vertical swipes work in fullscreen. On the player in the page, dragging up or down still scrolls the page (there's a setting to change that). A single tap still shows or hides the controls, and every button, slider and menu works as before. That includes Stash's big ⟲10 / play / ⟳10 buttons when the controls are showing.
+A small readout near the top shows what each gesture is doing, clear of Stash's buttons. Vertical swipes work in fullscreen, except those starting right at the top or bottom edge, which are left to the phone's status bar and home bar. On the player in the page, dragging up or down still scrolls the page (there's a setting to change that). A single tap still shows or hides the controls, and every button, slider and menu works as before. That includes Stash's big ⟲10 / play / ⟳10 buttons when the controls are showing.
 
 Brightness and zoom carry over from scene to scene until you reload the page. Brightness is an overlay on the picture: it doesn't change the phone's screen brightness, and it doesn't touch Stash's own **Filters** tab.
 

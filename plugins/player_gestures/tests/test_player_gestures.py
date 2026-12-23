@@ -33,7 +33,7 @@ class HarnessTest(unittest.TestCase):
             self.skipTest("no Chrome or Chromium installed")
         out = subprocess.run(
             [browser, "--headless=new", "--disable-gpu", "--no-sandbox",
-             "--virtual-time-budget=5000", "--dump-dom", (HERE / name).as_uri()],
+             "--virtual-time-budget=10000", "--dump-dom", (HERE / name).as_uri()],
             capture_output=True, text=True, timeout=120, check=False,
         ).stdout
         match = re.search(r'<pre id="out">(.*?)</pre>', out, re.S)

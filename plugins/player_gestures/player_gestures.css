@@ -24,21 +24,24 @@ html.pg-swipe-anywhere .video-js {
   display: none;
 }
 
+/* The readout hangs from the top, clear of Stash's big ⟲10 / play / ⟳10 row across
+   the middle and of the control bar along the bottom. */
 .video-js .pg-hud {
   position: absolute;
-  top: 50%;
+  top: 8%;
   left: 50%;
-  min-width: 7rem;
-  padding: 0.6rem 1rem;
-  border-radius: 0.75rem;
+  min-width: 6rem;
+  max-width: 40%;
+  padding: 0.4rem 0.8rem;
+  border-radius: 0.6rem;
   background: rgba(0, 0, 0, 0.6);
   color: #fff;
-  font-size: 1.4rem;
+  font-size: 1.15rem;
   font-weight: 600;
   text-align: center;
   pointer-events: none;
   opacity: 0;
-  transform: translate(-50%, -50%);
+  transform: translateX(-50%);
   transition: opacity 0.15s;
   /* Above Stash's big buttons and captions; it never takes touches. */
   z-index: 3;
@@ -50,23 +53,22 @@ html.pg-swipe-anywhere .video-js {
 
 /* Double-tap seeks show on the side that was tapped. */
 .video-js .pg-hud.pg-back {
-  left: 18%;
+  left: 20%;
 }
 
 .video-js .pg-hud.pg-forward {
-  left: 82%;
+  left: 80%;
 }
 
-/* Hold-to-speed-up sits at the top, out of the way. */
-.video-js .pg-hud.pg-speed {
-  top: 12%;
+.video-js .pg-hud.pg-speed,
+.video-js .pg-hud.pg-play,
+.video-js .pg-hud.pg-pause {
   min-width: 0;
-  font-size: 1.1rem;
 }
 
 .video-js .pg-hud .pg-detail {
-  margin-top: 0.15rem;
-  font-size: 0.9rem;
+  margin-top: 0.1rem;
+  font-size: 0.8rem;
   font-weight: 400;
   opacity: 0.85;
 }
@@ -74,7 +76,7 @@ html.pg-swipe-anywhere .video-js {
 .video-js .pg-hud .pg-bar {
   position: relative;
   height: 4px;
-  margin-top: 0.5rem;
+  margin-top: 0.35rem;
   border-radius: 2px;
   background: rgba(255, 255, 255, 0.3);
 }

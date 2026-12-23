@@ -3,7 +3,8 @@
 //   Swipe up/down                        volume (optionally boosted to 200%)
 //   Swipe up/down on the left half       brightness instead, if turned on in settings
 //   Swipe left/right                     seek, previewed while you drag, applied on release
-//   Double-tap the right/left third      forward/back N seconds; keep tapping to add more
+//   Double-tap the right/left third      forward/back N seconds; keep tapping to add more,
+//                                        or tap the other half to turn back
 //   Double-tap the middle                play/pause
 //   Press and hold                       play faster (2×) while held
 //   Pinch out / in                       zoom to fill / fit, if turned on in settings
@@ -25,8 +26,13 @@
     pinchZoom: false,
   };
   const SLOP_PX = 12; // movement before a touch counts as a swipe
-  const TAP_MS = 300; // gap between the taps of a double-tap
-  const STREAK_MS = 700; // after a double-tap seek, more taps keep adding
+  const TAP_MS = 350; // gap between the taps of a double-tap
+  const TAP_NEAR = 0.12; // a second tap this close (fraction of the width) counts even across a zone line
+  const TAP_NEAR_MIN_PX = 48;
+  const STREAK_MS = 1000; // after a double-tap seek, more taps keep adding
+  const HUD_MS = 900;
+  const EDGE = 0.04; // vertical swipes starting this close to the top or bottom are the system's
+  const EDGE_MIN_PX = 24;
   const LONG_PRESS_MS = 500;
   const VERTICAL_RANGE = 0.6; // fraction of the height that sweeps 0→100%
   const SIDE_ZONE = 0.35; // left and right thirds (roughly) seek; the middle toggles play
@@ -102,7 +108,7 @@
       if (s.hideTimer != null) env.clearTimeout(s.hideTimer);
       s.hideTimer = null;
       env.hud(msg);
-      if (!sticky) s.hideTimer = env.setTimeout(() => env.hud(null), 700);
+      if (!sticky) s.hideTimer = env.setTimeout(() => env.hud(null), HUD_MS);
     };
     const hide = () => show(null);
     const zoneOf = (x) => {
@@ -110,6 +116,17 @@
       if (x < w * SIDE_ZONE) return "left";
       if (x > w * (1 - SIDE_ZONE)) return "right";
       return "middle";
+    };
+    // The side a streak tap seeks: during a streak, anywhere on a half counts.
+    const halfOf = (x) => (x < env.size().width / 2 ? "left" : "right");
+    const inStreak = (now) => !!s.streak && now < s.streak.until;
+    // Whether a tap at x, now, would be the second of a double-tap: the same zone as
+    // the first, or close enough to it that a finger drifting over a zone line still counts.
+    const secondTap = (x, now) => {
+      const last = s.lastTap;
+      if (!last || now - last.t >= TAP_MS) return false;
+      const near = Math.max(TAP_NEAR_MIN_PX, env.size().width * TAP_NEAR);
+      return zoneOf(x) === last.zone || Math.abs(x - last.x) <= near;
     };
     const cancelPress = () => {
       if (s.pressTimer != null) env.clearTimeout(s.pressTimer);
@@ -225,6 +242,11 @@
             s.mode = "ignored"; // let the page scroll
             return false;
           }
+          const edge = Math.max(EDGE_MIN_PX, height * EDGE);
+          if (s.start.y < edge || s.start.y > height - edge) {
+            s.mode = "ignored"; // pulling down the status bar or up the home bar
+            return false;
+          }
           if (!st().brightnessSwipe || s.start.x >= width / 2) {
             s.mode = "volume";
             s.startValue = volumeLevel(p);
@@ -260,19 +282,21 @@
     function tap(x) {
       const p = env.player();
       const now = env.now();
-      const zone = zoneOf(x);
-      const seekZone = zone !== "middle";
-      // Keep adding while a seek streak is running in the same zone.
-      if (s.streak && seekZone && s.streak.zone === zone && now < s.streak.until) {
-        seekBy(p, zone, now);
+      // While a seek streak runs, every tap seeks: more on the same half, and the
+      // other half turns it around.
+      if (inStreak(now)) {
+        const side = halfOf(x);
+        if (side !== s.streak.zone) s.streak = { zone: side, until: 0, total: 0 };
+        seekBy(p, side, now);
         return true;
       }
-      const double = s.lastTap && now - s.lastTap.t < TAP_MS && s.lastTap.zone === zone;
-      if (!double) {
-        s.lastTap = { t: now, zone };
+      if (!secondTap(x, now)) {
+        s.lastTap = { t: now, x, zone: zoneOf(x) };
         s.streak = null;
         return false; // a single tap: video.js shows or hides the controls
       }
+      const zone = s.lastTap.zone;
+      const seekZone = zone !== "middle";
       s.lastTap = null;
       // Undo the first tap's toggle of the controls.
       p.userActive(false);
@@ -342,10 +366,10 @@
       s.lastTap = null;
     }
 
-    /** Whether a tap now would be the second of a double-tap or continue a skip streak. */
-    function wantsTap() {
+    /** Whether a tap now at x would be the second of a double-tap or continue a skip streak. */
+    function wantsTap(x) {
       const now = env.now();
-      return (!!s.lastTap && now - s.lastTap.t < TAP_MS) || (!!s.streak && now < s.streak.until);
+      return inStreak(now) || secondTap(x, now);
     }
 
     /** Something else (Stash's slider, a key) changed the volume below 100%. */
@@ -484,15 +508,36 @@
       if (e.cancelable) e.preventDefault();
     };
 
+    // Video.js components (Stash's big buttons among them) report "user active" every
+    // 250 ms from a touchstart until they see its touchend or touchcancel. When a
+    // touchstart reached them and we swallow its touchend, they would keep the controls
+    // up for good; a touchcancel lets them stop.
+    let startTarget = null;
+    const release = () => {
+      const t = startTarget;
+      startTarget = null;
+      if (t && t.isConnected) t.dispatchEvent(new Event("touchcancel", { bubbles: true }));
+    };
+
     root.addEventListener("touchstart", (e) => {
-      // The first tap of a double-tap shows the controls, which makes Stash's big
-      // ⟲10 / play / ⟳10 buttons pressable right where the second tap lands. A tap that
-      // completes a double-tap (or continues a skip streak) is ours even there.
       if (e.touches.length === 1) {
+        startTarget = null;
+        // The first tap of a double-tap shows the controls, which makes Stash's big
+        // ⟲10 / play / ⟳10 buttons pressable right where the second tap lands. A tap that
+        // completes a double-tap (or continues a skip streak) is ours even there.
+        const ours = ctl.wantsTap(rel(e.touches[0]).x);
         active = surface(e.target, root) ||
-          (ctl.wantsTap() && e.target instanceof Element && !!e.target.closest(".vjs-big-button-group"));
+          (ours && e.target instanceof Element && !!e.target.closest(".vjs-big-button-group"));
+        if (active && ours) {
+          // Keep it from video.js altogether: it will never see this touch's end.
+          ctl.onStart(list(e.touches));
+          e.stopPropagation();
+          return;
+        }
       }
-      if (active && ctl.onStart(list(e.touches))) consume(e);
+      if (!active) return;
+      if (ctl.onStart(list(e.touches))) consume(e);
+      else if (e.touches.length === 1) startTarget = e.target;
     }, { capture: true, passive: false });
     root.addEventListener("touchmove", (e) => {
       if (active && ctl.onMove(list(e.touches))) consume(e);
@@ -500,12 +545,18 @@
     root.addEventListener("touchend", (e) => {
       if (!active) return;
       const done = e.changedTouches[0] ? rel(e.changedTouches[0]) : { x: 0, y: 0 };
-      if (ctl.onEnd(list(e.touches), done)) consume(e);
-      if (e.touches.length === 0) active = false;
+      const swallowed = ctl.onEnd(list(e.touches), done);
+      if (swallowed) consume(e);
+      if (e.touches.length === 0) {
+        active = false;
+        if (swallowed) release();
+        startTarget = null;
+      }
     }, { capture: true, passive: false });
     root.addEventListener("touchcancel", () => {
       if (active) ctl.onCancel();
       active = false;
+      startTarget = null;
     }, { capture: true });
 
     // Stash reuses the player from scene to scene; reapply zoom to a new source and
