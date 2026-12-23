@@ -1,6 +1,6 @@
 name: Player Gestures
 description: "VLC-style touch gestures for the video player: swipe for volume and seeking, double-tap to skip, hold for 2× speed. Optional brightness swipe and pinch to zoom."
-version: 0.1.0
+version: 0.2.0
 ui:
   javascript:
     - player_gestures.js

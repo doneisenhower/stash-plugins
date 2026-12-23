@@ -98,7 +98,7 @@ const tests = {
   },
   "with boost, volume goes up to 200% through the gain and back"() {
     const { p, out, log, drag, g } = setup({ settings: { volumeBoost: true } });
-    drag(300, 790, 0, -H * 0.9, { release: false });
+    drag(300, 760, 0, -H * 0.9, { release: false });
     eq(p.vol, 1); eq(out.boost, 2); eq(out.hud.max, 2); eq(out.hud.text, "200%");
     g.onEnd([], { x: 300, y: 70 });
     ok(out.buzz >= 1, "buzzes on passing 100%");
@@ -110,7 +110,7 @@ const tests = {
   },
   "something else lowering the volume drops the boost"() {
     const { p, out, drag, g } = setup({ settings: { volumeBoost: true } });
-    drag(300, 790, 0, -H * 0.9);
+    drag(300, 760, 0, -H * 0.9);
     eq(out.boost, 2);
     p.vol = 0.4; g.onVolumeChange();
     eq(out.boost, 1);
@@ -126,7 +126,7 @@ const tests = {
     eq(Math.round(out.brightness * 100), 50);
     drag(100, 100, 0, H * 0.9);
     eq(out.brightness, 0.1);
-    drag(100, 790, 0, -H * 0.9, { release: false });
+    drag(100, 760, 0, -H * 0.9, { release: false });
     eq(out.brightness, 1.5);
     eq(out.hud.kind, "brightness");
   },
@@ -178,11 +178,13 @@ const tests = {
   },
   "wantsTap is true only while a second tap or a streak tap would count"() {
     const { g, tap, advance } = setup();
-    eq(g.wantsTap(), false);
-    tap(350); eq(g.wantsTap(), true);
-    advance(400); eq(g.wantsTap(), false);
-    tap(350); advance(100); tap(350); advance(500); eq(g.wantsTap(), true, "streak");
-    advance(300); eq(g.wantsTap(), false);
+    eq(g.wantsTap(350), false);
+    tap(350); eq(g.wantsTap(350), true);
+    eq(g.wantsTap(20), false, "a tap in another zone is a fresh single tap");
+    advance(400); eq(g.wantsTap(350), false);
+    tap(350); advance(100); tap(350); advance(800); eq(g.wantsTap(350), true, "streak");
+    eq(g.wantsTap(20), true, "a streak tap on the other side turns it around");
+    advance(300); eq(g.wantsTap(350), false);
   },
   "swipes and holds hide the controls"() {
     const a = setup(); a.drag(50, 400, 100, 0, { release: false }); eq(a.p.active, false);
@@ -191,7 +193,7 @@ const tests = {
   },
   "the streak ends after a pause, and a lone tap is a tap again"() {
     const { log, tap, advance } = setup();
-    tap(350); advance(100); tap(350); advance(900);
+    tap(350); advance(100); tap(350); advance(1100);
     eq(tap(350), false);
     eq(log, ["seek:110"]);
   },
@@ -215,6 +217,35 @@ const tests = {
     const { log, tap, advance } = setup();
     tap(30); advance(100);
     eq(tap(370), false); eq(log, []);
+  },
+  "a second tap that drifts over a zone line still counts"() {
+    const { log, tap, advance } = setup();
+    // Right third starts at 260: the first tap is just inside it, the second just outside.
+    tap(270); advance(100);
+    eq(tap(240), true); eq(log, ["seek:110"]);
+    advance(2000);
+    tap(100); advance(100);
+    eq(tap(160), false, "far from the first tap and in another zone"); eq(log, ["seek:110"]);
+  },
+  "a double-tap can be a little slow"() {
+    const { log, tap, advance } = setup();
+    tap(350); advance(300);
+    eq(tap(350), true); eq(log, ["seek:110"]);
+  },
+  "streak taps anywhere on the half keep adding, the other half turns back"() {
+    const { log, out, tap, advance } = setup();
+    tap(350); advance(100); tap(350); advance(600);
+    eq(tap(220), true, "near the middle, on the right half"); eq(out.hud.text, "+20s");
+    advance(600);
+    eq(tap(30), true); eq(out.hud.kind, "back"); eq(out.hud.text, "−10s");
+    advance(600); tap(150);
+    eq(log, ["seek:110", "seek:120", "seek:110", "seek:100"]); eq(out.hud.text, "−20s");
+  },
+  "vertical swipes from the top or bottom edge are left to the system"() {
+    const a = setup(); const r = a.drag(300, 10, 0, 200);
+    ok(!r.moves.some(Boolean), "status bar pull"); eq(a.p.vol, 0.5);
+    const b = setup(); b.drag(300, H - 10, 0, -200); eq(b.p.vol, 0.5, "home bar swipe");
+    const c = setup(); c.drag(300, H - 10, 200, 0); eq(c.p.time, 145, "horizontal seeks still work there");
   },
   "taps too far apart are two single taps"() {
     const { log, tap, advance } = setup();
