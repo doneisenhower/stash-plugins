@@ -318,7 +318,7 @@ JSON over HTTP, internal only.
 | `POST /v1/related` | `{scene_id, limit, page, explain, hide_vr}` → a queue |
 | `GET /v1/queue/{id}?offset=&limit=` | Next page of an existing queue |
 | `POST /v1/play` | `{queue_id, position}` → `{url}` ready to navigate to, or `{url: null, message}` if nothing is playable |
-| `POST /v1/enqueue` | `{queue_id, positions, current}` → `{scene_ids, added, dropped}`: the whole Stash queue for the URL, `current` first, additions after, deduped and checked against Stash |
+| `POST /v1/enqueue` | `{queue_id, positions, current, index?, picked?, place?, rest?}` → `{scene_ids, added, dropped, plays_in?}`: the whole Stash queue for the URL, deduped and checked against Stash. `place: "end"` (default) appends; `"next"` inserts after the playing scene (`current[index]`) and the run of `picked` scenes right after it, and reports `plays_in`. `rest: true` adds the rest of the queue instead of `positions`: the rows after the playing scene if it's in that queue, else all of them |
 | `POST /v1/events` | Batch of `seen`, `clicked`, `disliked`, `undisliked`, `less_of` and `undo_less_of` (`{kind: "studio" \| "performer" \| "tag", name}`) |
 | `GET /v1/less-of` | Everything marked "less of", newest first |
 | `GET /metrics` | Prometheus metrics (section 10) |
@@ -412,13 +412,14 @@ M3 shipped the "Up next" tab (4). M4 adds the rest. Coming back to For You shows
 1. **Nav item** "For You" → `/plugins/recs`
 2. **For You page:** a header (greeting, title, refresh), then shelves as horizontal rows, then the feed with infinite scroll. Every section has its actions (Play all) in its own header, so nothing floats over the content except the undo toast.
 3. **Card:** screenshot, preview video on hover (or while centred, on touch), duration pill, a progress track for partly watched scenes, title, studio and performers, reasons as chips ("Something different" gets its own colour), and ✕ (plus + on a scene page) beside the words, never over the picture. Dislike removes the card with an undo.
-4. **Scene page tab** "Up next": related scenes as compact rows under a "Similar scenes" header with + Queue all and Play all, fetched when the tab is first opened.
+4. **Scene page tab** "Up next": related scenes as compact rows under a "Similar scenes" header with + Queue all and Play all, and a **Then play** switch below it, fetched when the tab is first opened.
 5. **Loading:** placeholder cards in the final layout, so nothing jumps when results arrive.
 
 ### Playing with Stash's queue
 Up next works with whatever Stash queue is playing (section 4):
 - Scenes already in the playing queue are hidden from Up next, with a note saying how many.
-- **＋** on a card, and **Queue all**, append to the playing queue, or start one with the current scene first. The plugin calls `enqueue` with the `qs` IDs from the URL. The service checks the **whole** merged list against the mirror and Stash, which also clears out stale IDs already queued, so one deleted scene can't break the Queue tab. The plugin then rewrites `qs` with `history.replace`, so playback isn't interrupted, ticks `#continue-checkbox` if it's off, and offers Undo, which restores the previous URL. Queueing counts as a click.
+- **＋** on a card plays it next: the plugin calls `enqueue` with `place: "next"`, the playing scene's index in `qs`, and the scenes queued with ＋ this session (`picked`, kept in `sessionStorage`), so several play in the order tapped. A scene already queued later moves up. **Queue all** appends. With no queue, the current scene goes first. The plugin calls `enqueue` with the `qs` IDs from the URL. The service checks the **whole** merged list against the mirror and Stash, which also clears out stale IDs already queued, so one deleted scene can't break the Queue tab. The plugin then rewrites `qs` with `history.replace`, so playback isn't interrupted, ticks `#continue-checkbox` if it's off, and offers Undo, which restores the previous URL. Queueing counts as a click.
+- **Then play** switches what follows the playing scene (and the ＋ scenes after it) between the recs list playback started from and "Similar to this": `enqueue` with `rest: true, place: "next"`. The list it replaces stays after the new one, so switching back moves it up again. Which list feeds the queue, and the one before it, are kept in `sessionStorage` with the `qs` IDs they produced; a feed counts as current while any of those IDs are still queued. A switch is not a click.
 - Filter queues (`qfp`) can't take IDs, so adding is hidden there.
 - Tapping a card or **Play all** still replaces the queue, starting from that card.
 

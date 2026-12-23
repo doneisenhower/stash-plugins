@@ -454,18 +454,94 @@ pub struct Enqueued {
     pub added: usize,
     /// Scenes left out because they no longer exist (from either list).
     pub dropped: usize,
+    /// With `Place::Next`: how many places after the playing scene the first addition
+    /// landed (1 = plays next). None if it stays where it already was, behind it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plays_in: Option<usize>,
 }
 
-/// Appends queue rows at `positions` to the Stash queue the browser is playing
-/// (`current`, from its `qs` parameters). Stash loads a queue with `findScenes(ids:)`,
-/// which fails on any missing ID, so the whole list is checked, not just the additions.
+/// Where `enqueue` puts the additions.
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    /// After the whole queue.
+    #[default]
+    End,
+    /// Right after the playing scene and the scenes the person queued by hand that
+    /// directly follow it, so what they queue plays next, in the order they queued it.
+    /// Whatever was there before follows the additions.
+    Next,
+}
+
+/// What to add from a recs queue.
+#[derive(Debug, Clone, Copy)]
+pub enum Pick<'a> {
+    /// These rows, in this order. Queueing them counts as a click.
+    Positions(&'a [i32]),
+    /// The rest of the queue: the rows after the playing scene if it is in this queue,
+    /// otherwise all of them. Switching what plays next; not a click on any one scene.
+    Rest,
+}
+
+/// Where the queue is and what to do with it, from the browser.
+#[derive(Debug, Clone, Copy)]
+pub struct Playing<'a> {
+    /// The Stash queue the browser is playing (its `qs` parameters), or the scene alone.
+    pub current: &'a [i32],
+    /// Index of the playing scene in `current`. Missing or out of range: the last one.
+    pub index: Option<usize>,
+    /// Scenes the person queued by hand this session (`Place::Next` only).
+    pub picked: &'a [i32],
+    pub place: Place,
+}
+
+impl Playing<'_> {
+    fn index(&self) -> usize {
+        self.index
+            .filter(|i| *i < self.current.len())
+            .unwrap_or(self.current.len().saturating_sub(1))
+    }
+
+    fn scene(&self) -> Option<i32> {
+        self.current.get(self.index()).copied()
+    }
+}
+
+/// The merged queue before checks: `current` with `additions` in their place. Scenes
+/// already queued after the insert point move up to it (the dedupe keeps the first);
+/// ones already played or already lined up stay where they are.
+pub fn place(playing: &Playing, additions: &[i32]) -> Vec<i32> {
+    let current = playing.current;
+    let at = match playing.place {
+        Place::End => current.len(),
+        Place::Next if current.is_empty() => 0,
+        Place::Next => {
+            let picked: HashSet<i32> = playing.picked.iter().copied().collect();
+            let mut at = playing.index() + 1;
+            while at < current.len() && picked.contains(&current[at]) {
+                at += 1;
+            }
+            at
+        }
+    };
+    current[..at]
+        .iter()
+        .chain(additions)
+        .chain(&current[at..])
+        .copied()
+        .collect()
+}
+
+/// Adds rows of a recs queue to the Stash queue the browser is playing. Stash loads a
+/// queue with `findScenes(ids:)`, which fails on any missing ID, so the whole list is
+/// checked, not just the additions.
 pub async fn enqueue(
     pool: &PgPool,
     snap: &Snapshot,
     stash: Option<&Stash>,
     id: Uuid,
-    positions: &[i32],
-    current: &[i32],
+    pick: Pick<'_>,
+    playing: &Playing<'_>,
 ) -> Result<Enqueued, QueueError> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM queue WHERE id = $1)")
         .bind(id)
@@ -474,29 +550,49 @@ pub async fn enqueue(
     if !exists {
         return Err(QueueError::NotFound(id));
     }
-    let rows: Vec<(i32, i32)> = sqlx::query_as(
-        "SELECT position, scene_id FROM queue_item WHERE queue_id = $1 AND position = ANY($2)",
-    )
-    .bind(id)
-    .bind(positions)
-    .fetch_all(pool)
-    .await?;
-    // Keep the order the browser asked for.
-    let additions: Vec<i32> = positions
-        .iter()
-        .filter_map(|p| rows.iter().find(|r| r.0 == *p).map(|r| r.1))
-        .collect();
-    // Queueing a scene is a click: the first one wins.
-    sqlx::query(
-        "UPDATE queue_item SET clicked_at = COALESCE(clicked_at, now())
-         WHERE queue_id = $1 AND position = ANY($2)",
-    )
-    .bind(id)
-    .bind(positions)
-    .execute(pool)
-    .await?;
+    let additions: Vec<i32> = match pick {
+        Pick::Positions(positions) => {
+            let rows: Vec<(i32, i32)> = sqlx::query_as(
+                "SELECT position, scene_id FROM queue_item WHERE queue_id = $1 AND position = ANY($2)",
+            )
+            .bind(id)
+            .bind(positions)
+            .fetch_all(pool)
+            .await?;
+            // Queueing a scene is a click: the first one wins.
+            sqlx::query(
+                "UPDATE queue_item SET clicked_at = COALESCE(clicked_at, now())
+                 WHERE queue_id = $1 AND position = ANY($2)",
+            )
+            .bind(id)
+            .bind(positions)
+            .execute(pool)
+            .await?;
+            // Keep the order the browser asked for.
+            positions
+                .iter()
+                .filter_map(|p| rows.iter().find(|r| r.0 == *p).map(|r| r.1))
+                .collect()
+        }
+        Pick::Rest => {
+            let rows: Vec<(i32, i32)> = sqlx::query_as(
+                "SELECT position, scene_id FROM queue_item WHERE queue_id = $1 ORDER BY position",
+            )
+            .bind(id)
+            .fetch_all(pool)
+            .await?;
+            let after = playing
+                .scene()
+                .and_then(|s| rows.iter().find(|r| r.1 == s))
+                .map(|r| r.0);
+            rows.into_iter()
+                .filter(|r| after.is_none_or(|a| r.0 > a))
+                .map(|r| r.1)
+                .collect()
+        }
+    };
 
-    let merged: Vec<i32> = current.iter().chain(&additions).copied().collect();
+    let merged = place(playing, &additions);
     let wanted = dedupe_in_mirror(&merged, snap, QUEUE_URL_LIMIT);
     let confirmed = match stash {
         Some(st) => match st.existing_scenes(&wanted).await {
@@ -508,22 +604,32 @@ pub async fn enqueue(
         },
         None => wanted.clone(),
     };
-    let before: HashSet<i32> = current.iter().copied().collect();
+    let before: HashSet<i32> = playing.current.iter().copied().collect();
     let added = confirmed.iter().filter(|id| !before.contains(id)).count();
     let unique: HashSet<i32> = merged.iter().copied().collect();
     let dropped = unique
         .len()
         .min(QUEUE_URL_LIMIT)
         .saturating_sub(confirmed.len());
+    let plays_in = match (playing.place, playing.scene(), additions.first()) {
+        (Place::Next, Some(now), Some(first)) => {
+            let at = |x: i32| confirmed.iter().position(|c| *c == x);
+            match (at(now), at(*first)) {
+                (Some(n), Some(f)) if f > n => Some(f - n),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
     debug!(queue = %id, added, dropped, total = confirmed.len(), "enqueue");
     Ok(Enqueued {
         scene_ids: confirmed,
         added,
         dropped,
+        plays_in,
     })
 }
 
-/// Unique IDs, in order, that are still in the mirror, at most `limit`.
 pub fn dedupe_in_mirror(ids: &[i32], snap: &Snapshot, limit: usize) -> Vec<i32> {
     let mut seen = HashSet::new();
     ids.iter()
@@ -679,6 +785,42 @@ mod tests {
             Some("/scenes/3?qs=3&qs=1&qs=4&autoplay=true&continue=true")
         );
         assert_eq!(l.count, 3);
+    }
+
+    fn next(current: &[i32], index: usize, picked: &[i32]) -> Vec<i32> {
+        let p = Playing {
+            current,
+            index: Some(index),
+            picked,
+            place: Place::Next,
+        };
+        place(&p, &[7])
+    }
+
+    #[test]
+    fn place_end_appends() {
+        let p = Playing {
+            current: &[1, 2, 3],
+            index: Some(0),
+            picked: &[],
+            place: Place::End,
+        };
+        assert_eq!(place(&p, &[7, 8]), vec![1, 2, 3, 7, 8]);
+    }
+
+    #[test]
+    fn place_next_goes_after_the_playing_scene_and_hand_queued_ones() {
+        // Playing 2 (index 1): 1 has played, 3 and 4 were already lined up.
+        assert_eq!(next(&[1, 2, 3, 4], 1, &[]), vec![1, 2, 7, 3, 4]);
+        // 3 was queued by hand: the new one goes after it, so they play in queued order.
+        assert_eq!(next(&[1, 2, 3, 4], 1, &[3, 9]), vec![1, 2, 3, 7, 4]);
+        // Only a run right after the playing scene counts; a picked scene further on doesn't.
+        assert_eq!(next(&[1, 2, 3, 4], 1, &[4]), vec![1, 2, 7, 3, 4]);
+        // At the end of the queue, and with no queue at all.
+        assert_eq!(next(&[1, 2], 1, &[]), vec![1, 2, 7]);
+        assert_eq!(next(&[], 0, &[]), vec![7]);
+        // An index out of range means the last scene.
+        assert_eq!(next(&[1, 2], 9, &[]), vec![1, 2, 7]);
     }
 
     #[test]
@@ -981,9 +1123,22 @@ mod db_tests {
         let positions: Vec<i32> = q.items.iter().take(2).map(|i| i.position).collect();
         // Playing 1 with a queue that holds a scene deleted since (99) and one of the picks.
         let current = vec![1, 99, picks[1]];
-        let e = enqueue(&pool, &snap, None, q.queue_id, &positions, &current)
-            .await
-            .unwrap();
+        let end = |current| Playing {
+            current,
+            index: None,
+            picked: &[],
+            place: Place::End,
+        };
+        let e = enqueue(
+            &pool,
+            &snap,
+            None,
+            q.queue_id,
+            Pick::Positions(&positions),
+            &end(&current),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             e.scene_ids,
             vec![1, picks[1], picks[0]],
@@ -999,14 +1154,132 @@ mod db_tests {
         .unwrap();
         assert_eq!(clicked, 2);
         // No queue yet: the current scene goes first so playback carries on into the picks.
-        let e = enqueue(&pool, &snap, None, q.queue_id, &positions[..1], &[1])
-            .await
-            .unwrap();
+        let e = enqueue(
+            &pool,
+            &snap,
+            None,
+            q.queue_id,
+            Pick::Positions(&positions[..1]),
+            &end(&[1]),
+        )
+        .await
+        .unwrap();
         assert_eq!(e.scene_ids, vec![1, picks[0]]);
         assert!(matches!(
-            enqueue(&pool, &snap, None, Uuid::new_v4(), &[0], &[1]).await,
+            enqueue(
+                &pool,
+                &snap,
+                None,
+                Uuid::new_v4(),
+                Pick::Positions(&[0]),
+                &end(&[1])
+            )
+            .await,
             Err(QueueError::NotFound(_))
         ));
+    }
+
+    #[ignore = "needs Postgres: just test-db"]
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn enqueue_next_plays_next_and_rest_switches_what_follows(pool: PgPool) {
+        let snap = library();
+        let q = create_related(
+            &pool,
+            &snap,
+            &Params::default(),
+            1,
+            50,
+            10,
+            RankOptions {
+                explain: false,
+                hide_vr: false,
+            },
+        )
+        .await
+        .unwrap();
+        let ids: Vec<i32> = q.items.iter().map(|i| i.scene_id).collect();
+        assert!(ids.len() >= 3, "the test library has enough similar scenes");
+        fn playing<'a>(current: &'a [i32], index: usize, picked: &'a [i32]) -> Playing<'a> {
+            Playing {
+                current,
+                index: Some(index),
+                picked,
+                place: Place::Next,
+            }
+        }
+        // Playing 1 in a queue of [1, a]: queueing b puts it before a.
+        let current = vec![1, ids[0]];
+        let pos = [q.items[1].position];
+        let e = enqueue(
+            &pool,
+            &snap,
+            None,
+            q.queue_id,
+            Pick::Positions(&pos),
+            &playing(&current, 0, &[]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(e.scene_ids, vec![1, ids[1], ids[0]]);
+        assert_eq!(e.plays_in, Some(1));
+        // Then c, with b marked as queued by hand: c goes after b.
+        let pos = [q.items[2].position];
+        let e = enqueue(
+            &pool,
+            &snap,
+            None,
+            q.queue_id,
+            Pick::Positions(&pos),
+            &playing(&e.scene_ids, 0, &[ids[1]]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(e.scene_ids, vec![1, ids[1], ids[2], ids[0]]);
+        assert_eq!(e.plays_in, Some(2));
+
+        // Switching: the whole list goes after the hand-queued scene, the old list after it.
+        // The old queue holds a hand-queued scene b, a scene that isn't in the list, then a.
+        let other = (2..100)
+            .find(|i| snap.scene(*i).is_some() && !ids.contains(i))
+            .expect("a scene outside the list");
+        let current = vec![1, ids[1], other, ids[0]];
+        let e = enqueue(
+            &pool,
+            &snap,
+            None,
+            q.queue_id,
+            Pick::Rest,
+            &playing(&current, 0, &[ids[1]]),
+        )
+        .await
+        .unwrap();
+        let mut want = vec![1, ids[1]];
+        want.extend(ids.iter().filter(|i| **i != ids[1]));
+        want.push(other);
+        assert_eq!(
+            e.scene_ids, want,
+            "b stays first, then the list in order, then the rest of the old queue"
+        );
+        let clicked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM queue_item WHERE queue_id = $1 AND clicked_at IS NOT NULL",
+        )
+        .bind(q.queue_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(clicked, 2, "a switch is not a click on every scene");
+        // Playing a scene of the list itself: only the scenes after it are added.
+        let e = enqueue(
+            &pool,
+            &snap,
+            None,
+            q.queue_id,
+            Pick::Rest,
+            &playing(&[ids[1]], 0, &[]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(&e.scene_ids[..], &ids[1..]);
     }
 
     #[ignore = "needs Postgres: just test-db"]

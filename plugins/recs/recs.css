@@ -16,6 +16,8 @@
   --recs-explore-bg: rgba(178, 132, 255, 0.16);
   --recs-explore-fg: #cdb2ff;
   --recs-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  --recs-glow-blue: rgba(72, 175, 240, 0.22);
+  --recs-glow-violet: rgba(178, 132, 255, 0.18);
 }
 
 /* ---------------------------------------------------------------- shared pieces */
@@ -64,6 +66,26 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+
+.recs-thumb video {
+  animation: recs-fade 0.3s ease-out;
+}
+
+/* The card playing its preview: a ring, so it's clear which one it is. */
+.recs-card.recs-previewing {
+  box-shadow: 0 0 0 2px var(--recs-chip-fg), 0 10px 28px rgba(72, 175, 240, 0.22);
+}
+
+/* A press you can feel on touch screens. */
+.recs-thumb:active {
+  filter: brightness(0.9);
+}
+
+@keyframes recs-fade {
+  from {
+    opacity: 0;
+  }
 }
 
 .recs-thumb:focus-visible,
@@ -298,6 +320,8 @@
 
 .recs-toast {
   position: fixed;
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   left: 50%;
   bottom: calc(var(--recs-bottom, 0px) + 1rem + env(safe-area-inset-bottom));
   z-index: 1040;
@@ -309,8 +333,9 @@
   max-width: calc(100vw - 2rem);
   padding: 0.55rem 0.6rem 0.55rem 1rem;
   border-radius: var(--recs-radius);
-  background: #2f3d48;
+  background: rgba(47, 61, 72, 0.92);
   color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: var(--recs-shadow);
   animation: recs-rise 0.18s ease-out;
 }
@@ -436,11 +461,80 @@
   }
 }
 
+/* "Then play": which list follows the playing scene, as a two-way switch. */
+.recs-then {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  margin: -0.15rem 0 0.9rem;
+}
+
+.recs-then-label {
+  flex: none;
+  color: var(--recs-muted);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.recs-seg {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  padding: 3px;
+  border: 1px solid var(--recs-line);
+  border-radius: 999px;
+  background: var(--recs-surface);
+}
+
+.recs-seg-btn {
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 0.9rem;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--recs-muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+/* "Similar to this" stays whole; a long list name gives way. */
+.recs-seg-btn.recs-seg-fixed {
+  flex: none;
+}
+
+.recs-seg-btn:hover {
+  color: #fff;
+}
+
+.recs-seg-btn[aria-pressed="true"] {
+  background: var(--recs-accent);
+  color: #fff;
+  cursor: default;
+}
+
+.recs-seg-btn:focus-visible {
+  outline: 2px solid var(--recs-accent);
+  outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .recs-skeleton .recs-thumb,
   .recs-skeleton .recs-bar,
   .recs-toast,
-  .recs-spin {
+  .recs-spin,
+  .recs-thumb video,
+  .recs-page .recs-shelf,
+  .recs-page .recs-feed {
     animation: none;
   }
 }
@@ -493,10 +587,27 @@
 /* ---------------------------------------------------------------- For You page */
 
 .recs-page {
+  position: relative;
+  isolation: isolate;
   container-type: inline-size;
   max-width: 1600px;
   margin: 0 auto;
   padding: 0.5rem 1rem calc(2rem + env(safe-area-inset-bottom));
+}
+
+/* A soft wash of colour behind the header, fading into the page. */
+.recs-page::before {
+  content: "";
+  position: absolute;
+  inset: -3rem 0 auto;
+  height: 24rem;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(60% 65% at 12% 0%, var(--recs-glow-blue), transparent 70%),
+    radial-gradient(50% 55% at 92% 8%, var(--recs-glow-violet), transparent 70%);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent);
 }
 
 .recs-page-head {
@@ -509,11 +620,11 @@
 
 .recs-page-title {
   margin: 0.1rem 0 0;
-  font-size: 1.9rem;
+  font-size: 2.2rem;
   font-weight: 800;
-  letter-spacing: -0.02em;
-  line-height: 1.1;
-  background: linear-gradient(90deg, #fff, var(--recs-chip-fg));
+  letter-spacing: -0.03em;
+  line-height: 1.05;
+  background: linear-gradient(90deg, #fff 10%, var(--recs-chip-fg) 60%, var(--recs-explore-fg));
   -webkit-background-clip: text;
   background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -522,9 +633,11 @@
 .recs-refresh {
   flex: none;
   border: 1px solid var(--recs-line);
-  background: var(--recs-surface);
+  background: rgba(255, 255, 255, 0.07);
   color: #fff;
   font-size: 1.3rem;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
 }
 
 .recs-spin {
@@ -540,6 +653,65 @@
 .recs-shelf,
 .recs-feed {
   margin-bottom: 2.25rem;
+}
+
+/* Sections rise in as they load, one after another. */
+.recs-page .recs-shelf,
+.recs-page .recs-feed {
+  animation: recs-in 0.4s ease-out both;
+}
+
+.recs-page .recs-shelf:nth-of-type(2) { animation-delay: 0.05s; }
+.recs-page .recs-shelf:nth-of-type(3) { animation-delay: 0.1s; }
+.recs-page .recs-shelf:nth-of-type(n + 4),
+.recs-page .recs-feed { animation-delay: 0.15s; }
+
+@keyframes recs-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.75rem);
+  }
+}
+
+/* Shelf titles: the kicker takes the accent, the name stands out. */
+.recs-page .recs-section-title {
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+
+.recs-page .recs-section-title .recs-kicker {
+  margin-bottom: 0.1rem;
+  color: var(--recs-chip-fg);
+}
+
+.recs-shelf .recs-pill {
+  border-color: transparent;
+  background: var(--recs-chip-bg);
+  color: var(--recs-chip-fg);
+}
+
+/* For You cards: picture first, with depth; a faint lit edge. */
+.recs-page .recs-card {
+  border: 1px solid var(--recs-line);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.02));
+}
+
+.recs-page .recs-thumb::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 45%;
+  pointer-events: none;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.5));
+}
+
+.recs-page .recs-duration,
+.recs-page .recs-progress {
+  z-index: 1;
+}
+
+.recs-page .recs-explore {
+  border-color: rgba(178, 132, 255, 0.3);
 }
 
 /* Vertical cards: shelves and the feed. Picture on top, words below, ✕ beside them. */
@@ -567,8 +739,8 @@
 .recs-list.recs-row {
   flex-direction: row;
   gap: 0.75rem;
-  margin: 0 -1rem;
-  padding: 0 1rem 0.25rem;
+  margin: -4px -1rem 0;
+  padding: 4px 1rem 0.5rem;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
   scroll-padding-left: 1rem;
@@ -620,8 +792,8 @@
   }
 
   .recs-list.recs-row {
-    margin: 0 -1.5rem;
-    padding: 0 1.5rem 0.25rem;
+    margin: -4px -1.5rem 0;
+    padding: 4px 1.5rem 0.5rem;
     scroll-padding-left: 1.5rem;
   }
 
