@@ -1,5 +1,5 @@
-__pycache__/
-*.pyc
+target/
 tests/
 README.md
 grafana-dashboard.json
+.gitignore

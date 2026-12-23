@@ -1,0 +1,23 @@
+[package]
+name = "stash-exporter"
+version = "0.2.0"
+edition = "2024"
+publish = false
+description = "Prometheus exporter for Stash"
+
+[dependencies]
+anyhow = "1.0.105"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# rustls with ring rather than aws-lc: pure Rust and C that cross-compiles without CMake.
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std"] }
+serde_json = "1.0.157"
+time = { version = "0.3.55", features = ["formatting", "parsing", "macros"] }
+tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

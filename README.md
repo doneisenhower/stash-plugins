@@ -25,7 +25,7 @@ The same URL without `index.yml` (https://doneisenhower.github.io/stash-plugins/
 
 ## Prometheus exporter
 
-[stash-exporter](exporters/stash_exporter/) isn't a plugin. It's a small companion container that serves `/metrics` for Prometheus: library stats, corrupt and tracker tag counts, Stash's job queue, task durations and API latency. It comes with a Grafana dashboard.
+[stash-exporter](exporters/stash_exporter/) isn't a plugin. It's a small companion container that serves `/metrics` for Prometheus: library stats and health, corrupt and tracker tag counts, Stash's job queue, task durations, log errors and API latency. It's a single Rust binary and comes with a Grafana dashboard.
 
 ```
 docker pull ghcr.io/doneisenhower/stash-exporter:latest
